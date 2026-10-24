@@ -213,6 +213,7 @@ def test_reconnect_with_last_event_id_receives_exact_missed_events(
         assert resp.status == HTTPStatus.OK
 
         received_events: list[dict[str, object]] = []
+
         # In a separate thread, emit EVENT_5 to test live continuation
         def _emit_delayed():
             time.sleep(0.1)

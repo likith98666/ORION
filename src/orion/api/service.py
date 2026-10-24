@@ -400,8 +400,7 @@ class MissionAPIService:
                     last_error=raw_error,
                     approval_timeout_seconds=self._config.approval_timeout_seconds,
                     event_seq=max(
-                        [int(e.id) for e in timeline if e.id.isdigit()]
-                        or [len(timeline)]
+                        [int(e.id) for e in timeline if e.id.isdigit()] or [len(timeline)]
                     ),
                 )
                 self._missions[m_id] = record
