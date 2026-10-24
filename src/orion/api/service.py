@@ -171,6 +171,9 @@ class MissionRecord:
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_error: str | None = None
     cancelled: bool = False
+    approval_event: threading.Event = field(default_factory=threading.Event)
+    approval_timeout_seconds: float = 1800.0
+    worker_thread: threading.Thread | None = None
 
 
 class MissionAPIService:
@@ -250,7 +253,16 @@ class MissionAPIService:
             )
 
     def _load_persisted_missions(self) -> None:
-        """Restore missions from data_dir if configured."""
+        """Restore missions from data_dir if configured.
+
+        Limitation:
+            Because pipeline execution workers and in-memory approval synchronization
+            events (threading.Event) are tied to the running process lifecycle, missions
+            that were in-flight or waiting for human approval when the server stopped
+            cannot be automatically resumed across server restarts. Any persisted
+            mission restored with an active waiting state (such as 'AWAITING_APPROVAL')
+            is explicitly transitioned to 'INTERRUPTED' with status 'interrupted'.
+        """
         if not self._data_dir:
             return
         missions_dir = self._data_dir / "missions"
@@ -337,6 +349,20 @@ class MissionAPIService:
                         }
                     ),
                 )
+                raw_status = data.get("status", "completed")
+                raw_lifecycle = data.get("lifecycle_state", "COMPLETED")
+                raw_error = data.get("last_error")
+
+                # If server restarts while waiting for approval, mark mission as interrupted
+                if raw_lifecycle == "AWAITING_APPROVAL" or raw_status == "awaiting_approval":
+                    raw_status = "interrupted"
+                    raw_lifecycle = "INTERRUPTED"
+                    raw_error = (
+                        "Mission interrupted by server restart while awaiting approval. "
+                        "Process-level approval worker threads cannot be resumed "
+                        "across server restarts."
+                    )
+
                 record = MissionRecord(
                     mission_id=m_id,
                     task_id=t_id,
@@ -351,15 +377,18 @@ class MissionAPIService:
                         data.get("created_at", datetime.now(UTC).isoformat())
                     ),
                     execution_mode=data.get("execution_mode", "controlled"),
-                    status=data.get("status", "completed"),
-                    lifecycle_state=data.get("lifecycle_state", "COMPLETED"),
+                    status=raw_status,
+                    lifecycle_state=raw_lifecycle,
                     summary=data.get("summary", ""),
                     report=report,
                     timeline=timeline,
                     cancelled=data.get("cancelled", False),
-                    last_error=data.get("last_error"),
+                    last_error=raw_error,
+                    approval_timeout_seconds=self._config.approval_timeout_seconds,
                 )
                 self._missions[m_id] = record
+                if raw_lifecycle == "INTERRUPTED":
+                    self._save_mission(record)
             except Exception as exc:
                 import logging
 
@@ -570,6 +599,7 @@ class MissionAPIService:
                     except (queue.Full, OSError):
                         pass
                 record.subscribers.clear()
+                record.approval_event.set()
             self._save_mission(record)
 
     # -------------------------------------------------------------
@@ -667,6 +697,13 @@ class MissionAPIService:
             ),
         )
 
+        timeout_param = request.parameters.get("approval_timeout_seconds")
+        approval_timeout = (
+            float(timeout_param)
+            if timeout_param is not None
+            else self._config.approval_timeout_seconds
+        )
+
         record = MissionRecord(
             mission_id=mission_id,
             task_id=task_id,
@@ -682,6 +719,7 @@ class MissionAPIService:
             status="initialized",
             lifecycle_state="RECEIVED",
             summary=f"Task received for workspace '{repo_path.name}'.",
+            approval_timeout_seconds=approval_timeout,
         )
 
         self._missions[mission_id] = record
@@ -1311,6 +1349,7 @@ class MissionAPIService:
             record.cancelled = True
             record.lifecycle_state = "CANCELLED"
             record.status = "cancelled"
+            record.approval_event.set()
 
         now_iso = datetime.now(UTC).isoformat()
         self.emit_event(
@@ -1376,6 +1415,7 @@ class MissionAPIService:
                 },
                 level="success",
             )
+            record.approval_event.set()
             return TaskApprovalResponse(
                 task_id=str(record.task_id),
                 request_id=str(req_id),
@@ -1418,6 +1458,7 @@ class MissionAPIService:
                 },
                 level="warning",
             )
+            record.approval_event.set()
             return TaskApprovalResponse(
                 task_id=str(record.task_id),
                 request_id=str(req_id),
@@ -1436,11 +1477,20 @@ class MissionAPIService:
         mission_id: UUID,
         auto_approve: bool = False,
         background: bool = True,
+        approval_timeout_seconds: float | None = None,
     ) -> None:
         """Execute the real 7-stage SWE pipeline with real-time observability."""
         record = self._get_record(mission_id)
         if not record:
             raise KeyError(f"Mission '{mission_id}' not found.")
+
+        if approval_timeout_seconds is not None:
+            record.approval_timeout_seconds = float(approval_timeout_seconds)
+
+        if record.worker_thread and record.worker_thread.is_alive():
+            if not background:
+                record.worker_thread.join()
+            return
 
         if background:
             thread = threading.Thread(
@@ -1449,6 +1499,7 @@ class MissionAPIService:
                 daemon=True,
                 name=f"pipeline-{mission_id}",
             )
+            record.worker_thread = thread
             thread.start()
         else:
             self._execute_pipeline(mission_id, auto_approve)
@@ -1569,8 +1620,9 @@ class MissionAPIService:
                     record.pending_approval = pkg
 
                     if not auto_approve:
-                        # Pause here and await human approval
+                        # Block here and await human approval
                         record.lifecycle_state = "AWAITING_APPROVAL"
+                        record.status = "awaiting_approval"
                         self.emit_event(
                             mission_id,
                             "APPROVAL_REQUIRED",
@@ -1588,18 +1640,68 @@ class MissionAPIService:
                             },
                             level="warning",
                         )
-                        return
+                        self._save_mission(record)
 
-                    # Auto-approval
-                    self.approve_task(
-                        mission_id,
-                        TaskApprovalRequest(
-                            decision="approve",
-                            approver="AutonomousPolicy",
-                            reason="Pre-approved execution mode",
-                        ),
-                    )
-                    coord.complete_stage(SWETaskStage.FORMULATE_FIX)
+                        record.approval_event.clear()
+                        timeout = record.approval_timeout_seconds
+                        signaled = record.approval_event.wait(timeout=timeout)
+
+                        if not signaled:
+                            # Timed out waiting for approval
+                            with record.lock:
+                                record.lifecycle_state = "TIMED_OUT"
+                                record.status = "timed_out"
+                                record.last_error = (
+                                    f"Approval request timed out after {timeout} seconds."
+                                )
+                            self.emit_event(
+                                mission_id,
+                                "APPROVAL_TIMED_OUT",
+                                {
+                                    "request_id": str(pkg.request_id),
+                                    "timeout_seconds": timeout,
+                                    "summary": (
+                                        f"Mission approval timed out after {timeout} seconds."
+                                    ),
+                                },
+                                level="error",
+                            )
+                            self.emit_event(
+                                mission_id,
+                                "TASK_TERMINATED",
+                                {
+                                    "reason": f"Approval timed out after {timeout}s",
+                                    "summary": "Task execution terminated due to approval timeout.",
+                                },
+                                level="error",
+                            )
+                            self._save_mission(record)
+                            return
+
+                        # The event was signaled! Check terminal conditions or approval outcome:
+                        if record.cancelled or record.lifecycle_state == "CANCELLED":
+                            return
+                        if self._is_shutting_down or record.lifecycle_state == "SHUTDOWN":
+                            return
+                        if not (
+                            record.pending_approval
+                            and record.pending_approval.status == ApprovalStatus.APPROVED
+                        ):
+                            return
+
+                        # If approved, complete FORMULATE_FIX stage and continue to Stage 4+
+                        coord.complete_stage(SWETaskStage.FORMULATE_FIX)
+                    else:
+                        # Auto-approval
+                        self.approve_task(
+                            mission_id,
+                            TaskApprovalRequest(
+                                decision="approve",
+                                approver="AutonomousPolicy",
+                                reason="Pre-approved execution mode",
+                            ),
+                        )
+                        coord.complete_stage(SWETaskStage.FORMULATE_FIX)
 
             # Stage 4: IMPLEMENT_CHANGE
             if (

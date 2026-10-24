@@ -1284,9 +1284,16 @@ class OrionAPIHandler(BaseHTTPRequestHandler):
     def _handle_run_task(self, mission_id: UUID, body: dict[str, Any]) -> None:
         auto_approve = bool(body.get("auto_approve", False))
         background = bool(body.get("background", True))
+        timeout_val = body.get("approval_timeout_seconds")
+        timeout = float(timeout_val) if timeout_val is not None else None
 
         try:
-            self.service.run_pipeline(mission_id, auto_approve=auto_approve, background=background)
+            self.service.run_pipeline(
+                mission_id,
+                auto_approve=auto_approve,
+                background=background,
+                approval_timeout_seconds=timeout,
+            )
             self._send_json(
                 HTTPStatus.ACCEPTED,
                 {

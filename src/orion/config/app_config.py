@@ -26,6 +26,7 @@ class AppConfig:
     enable_cors: bool = True
     cors_allowed_origins: tuple[str, ...] = ("*",)
     shutdown_timeout_seconds: float = 10.0
+    approval_timeout_seconds: float = 1800.0
     api_token: str | None = None
     data_dir: Path | None = None
 
@@ -44,6 +45,9 @@ class AppConfig:
 
         if self.mission_rate_limit_per_minute <= 0:
             raise ValueError("mission_rate_limit_per_minute must be greater than zero.")
+
+        if self.approval_timeout_seconds <= 0:
+            raise ValueError("approval_timeout_seconds must be greater than zero.")
 
         if self.environment not in ("development", "testing", "production"):
             raise ValueError(
@@ -157,6 +161,13 @@ class AppConfig:
         data_dir_env = source_env.get("ORION_DATA_DIR")
         data_dir = Path(data_dir_env).resolve() if data_dir_env else None
 
+        # Configurable approval timeout (seconds, default 1800.0 / 30 minutes)
+        approval_timeout_env = source_env.get("ORION_APPROVAL_TIMEOUT_SECONDS", "1800.0")
+        try:
+            approval_timeout_seconds = float(approval_timeout_env)
+        except ValueError:
+            approval_timeout_seconds = 1800.0
+
         # Configurable CORS allowed origins (comma-separated list, default "*")
         cors_origins_env = source_env.get("ORION_CORS_ALLOWED_ORIGINS")
         if cors_origins_env and cors_origins_env.strip():
@@ -178,6 +189,10 @@ class AppConfig:
             redaction_enabled=redaction_enabled,
             known_secrets=tuple(known_secrets_list),
             cors_allowed_origins=cors_allowed_origins,
+            shutdown_timeout_seconds=float(
+                source_env.get("ORION_SHUTDOWN_TIMEOUT_SECONDS", "10.0")
+            ),
+            approval_timeout_seconds=approval_timeout_seconds,
             api_token=api_token,
             data_dir=data_dir,
         )
