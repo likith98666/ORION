@@ -64,7 +64,7 @@ Every phase of the release plan (Phase 0 through Phase 5) has been executed with
 
 ### Gate 4: Cinematic Premium Frontend
 - **Commit**: `74dc77a`, `d1e1057`
-- **Visual Design**: Curated Obsidian palette (`#080A0C`, `#111519`, `#527E9C`, `#B39A70`, `#EEECE5`), technical typography, glassmorphism, and reticle layout.
+- **Visual Design**: Curated technical palette (`#05060A`, `#10141D`, `#7CC4FF`, `#B39A70`, `#EEECE5`), technical typography, glassmorphism, and reticle layout.
 - **Canvas Animations**: Dual procedural starfields honoring `prefers-reduced-motion` and document visibility lifecycle (`document.hidden`).
 - **String Hygiene**: 0 em-dashes `—`, 0 unhandled `TODO`/`FIXME` tokens, 0 broken placeholder links.
 - **Honest Defaults**: Replaced all hardcoded default "VERIFIED / PASS" stats with honest `PENDING / STANDBY / -- / 0 RECORDS` indicators.
