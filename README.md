@@ -2,7 +2,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1%2C443%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
+[![Tests](https://img.shields.io/badge/tests-1%2C460%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
 [![Type Checking](https://img.shields.io/badge/mypy-strict%20%7C%20238%20files%20clean-blue.svg)]()
 [![Code Quality](https://img.shields.io/badge/ruff-clean-green.svg)]()
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20third--party%20runtime-purple.svg)]()
@@ -311,7 +311,7 @@ Open your browser to:
 ## 10. Running Tests & Quality Gates
 
 ```bash
-# Run full test suite (1,443 tests)
+# Run full test suite (1,460 tests)
 python -m pytest -q
 
 # Run strict static typing check (238 source files)
