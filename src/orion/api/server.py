@@ -1538,8 +1538,6 @@ class OrionAPIHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Headers", cors_headers)
             self.send_header("Access-Control-Max-Age", "86400")
 
-
-
     def _send_security_headers(self) -> None:
         """Send production HTTP security headers."""
         self.send_header("X-Content-Type-Options", "nosniff")

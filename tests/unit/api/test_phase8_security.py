@@ -614,4 +614,3 @@ def test_app_config_non_loopback_api_token_requirement(tmp_path: Path) -> None:
         api_token=None,
     )
     assert cfg_loopback.api_token is None
-

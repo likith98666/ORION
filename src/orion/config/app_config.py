@@ -161,9 +161,7 @@ class AppConfig:
         cors_origins_env = source_env.get("ORION_CORS_ALLOWED_ORIGINS")
         if cors_origins_env and cors_origins_env.strip():
             cors_allowed_origins = tuple(
-                origin.strip()
-                for origin in cors_origins_env.split(",")
-                if origin.strip()
+                origin.strip() for origin in cors_origins_env.split(",") if origin.strip()
             )
         else:
             cors_allowed_origins = ("*",)
