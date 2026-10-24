@@ -1139,6 +1139,10 @@ class OrionAPIHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Task '{mission_id}' not found.")
             return
 
+        last_event_id = self.headers.get("Last-Event-ID")
+        if last_event_id:
+            last_event_id = last_event_id.strip()
+
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -1147,24 +1151,86 @@ class OrionAPIHandler(BaseHTTPRequestHandler):
         self._send_security_headers()
         self.end_headers()
 
-        # Send initial connected message
-        init_json = json.dumps({"status": "connected", "mission_id": str(mission_id)})
-        try:
-            self.wfile.write(f"event: CONNECTED\ndata: {init_json}\n\n".encode())
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            self.service.unsubscribe_events(mission_id, q)
-            return
+        record = self.service._get_record(mission_id)
+        task_id_str = str(record.task_id) if record else ""
+
+        sent_ids: set[str] = set()
+
+        if not last_event_id:
+            # Send initial connected message on fresh connection
+            init_json = json.dumps(
+                {
+                    "status": "connected",
+                    "id": "0",
+                    "type": "CONNECTED",
+                    "event": "CONNECTED",
+                    "mission_id": str(mission_id),
+                    "task_id": task_id_str,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+            try:
+                self.wfile.write(f"event: CONNECTED\ndata: {init_json}\n\n".encode())
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.service.unsubscribe_events(mission_id, q)
+                return
+        else:
+            # Reconnection with Last-Event-ID: replay missed stored events first
+            timeline = self.service.get_mission_timeline(mission_id) or []
+            match_idx = None
+            for idx, ev in enumerate(timeline):
+                if ev.id == last_event_id or ev.event_id == last_event_id:
+                    match_idx = idx
+                    break
+
+            if match_idx is not None:
+                missed_events = timeline[match_idx + 1 :]
+                for prev_ev in timeline[: match_idx + 1]:
+                    if prev_ev.id:
+                        sent_ids.add(str(prev_ev.id))
+                    if prev_ev.event_id:
+                        sent_ids.add(str(prev_ev.event_id))
+            elif last_event_id.isdigit():
+                target_seq = int(last_event_id)
+                missed_events = [
+                    ev for ev in timeline if ev.id.isdigit() and int(ev.id) > target_seq
+                ]
+                for prev_ev in timeline:
+                    if prev_ev.id.isdigit() and int(prev_ev.id) <= target_seq:
+                        sent_ids.add(str(prev_ev.id))
+            else:
+                missed_events = []
+
+            for ev in missed_events:
+                ev_dict = ev.to_dict()
+                ev_id = str(ev_dict.get("id") or ev_dict.get("event_id") or "")
+                ev_name = str(ev_dict.get("type") or ev_dict.get("event") or "MESSAGE")
+                ev_data = json.dumps(ev_dict)
+                payload = f"id: {ev_id}\nevent: {ev_name}\ndata: {ev_data}\n\n".encode()
+                try:
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+                    if ev_id:
+                        sent_ids.add(ev_id)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.service.unsubscribe_events(mission_id, q)
+                    return
 
         try:
             while True:
                 try:
                     item = q.get(timeout=1.0)
-                    ev_name = item.get("event", "MESSAGE")
+                    ev_id = str(item.get("id", ""))
+                    if ev_id and ev_id in sent_ids:
+                        continue
+                    ev_name = item.get("type") or item.get("event", "MESSAGE")
                     ev_data = json.dumps(item)
-                    payload = f"event: {ev_name}\ndata: {ev_data}\n\n".encode()
+                    payload = f"id: {ev_id}\nevent: {ev_name}\ndata: {ev_data}\n\n".encode()
                     self.wfile.write(payload)
                     self.wfile.flush()
+                    if ev_id:
+                        sent_ids.add(ev_id)
                     if ev_name in ("TASK_COMPLETED", "TASK_TERMINATED", "SYSTEM_SHUTDOWN"):
                         break
                 except queue.Empty:

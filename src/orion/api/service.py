@@ -174,6 +174,7 @@ class MissionRecord:
     approval_event: threading.Event = field(default_factory=threading.Event)
     approval_timeout_seconds: float = 1800.0
     worker_thread: threading.Thread | None = None
+    event_seq: int = 0
 
 
 class MissionAPIService:
@@ -308,7 +309,20 @@ class MissionAPIService:
                         pass
                 timeline = [
                     TimelineEventDTO(
-                        event_id=tl.get("event_id", str(uuid4())),
+                        id=str(tl.get("id") or tl.get("event_id") or str(idx + 1)),
+                        event_id=str(tl.get("event_id") or tl.get("id") or str(idx + 1)),
+                        type=str(
+                            tl.get("type")
+                            or tl.get("event")
+                            or tl.get("title", "").upper().replace(" ", "_")
+                        ),
+                        event=str(
+                            tl.get("event")
+                            or tl.get("type")
+                            or tl.get("title", "").upper().replace(" ", "_")
+                        ),
+                        mission_id=str(tl.get("mission_id", str(m_id))),
+                        task_id=str(tl.get("task_id", str(t_id))),
                         stage=tl.get("stage", "INSPECT_REPOSITORY"),
                         title=tl.get("title", ""),
                         detail=tl.get("detail", ""),
@@ -316,7 +330,7 @@ class MissionAPIService:
                         timestamp=tl.get("timestamp", datetime.now(UTC).isoformat()),
                         metadata=tl.get("metadata", {}),
                     )
-                    for tl in data.get("timeline", [])
+                    for idx, tl in enumerate(data.get("timeline", []))
                 ]
                 report = None
                 rep_dict = data.get("report")
@@ -385,6 +399,10 @@ class MissionAPIService:
                     cancelled=data.get("cancelled", False),
                     last_error=raw_error,
                     approval_timeout_seconds=self._config.approval_timeout_seconds,
+                    event_seq=max(
+                        [int(e.id) for e in timeline if e.id.isdigit()]
+                        or [len(timeline)]
+                    ),
                 )
                 self._missions[m_id] = record
                 if raw_lifecycle == "INTERRUPTED":
@@ -466,8 +484,14 @@ class MissionAPIService:
             self._redaction_engine.redact(data) if self._config.redaction_enabled else data
         )
 
+        with record.lock:
+            record.event_seq += 1
+            ev_id = str(record.event_seq)
+
         now_iso = datetime.now(UTC).isoformat()
         event_payload = {
+            "id": ev_id,
+            "type": event_type,
             "event": event_type,
             "mission_id": str(mission_id),
             "task_id": str(record.task_id),
@@ -492,7 +516,12 @@ class MissionAPIService:
 
         record.timeline.append(
             TimelineEventDTO(
-                event_id=str(uuid4()),
+                id=ev_id,
+                event_id=ev_id,
+                type=event_type,
+                event=event_type,
+                mission_id=str(mission_id),
+                task_id=str(record.task_id),
                 stage=current_st,
                 title=event_type.replace("_", " ").title(),
                 detail=scrubbed_detail,

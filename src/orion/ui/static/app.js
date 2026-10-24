@@ -2490,7 +2490,7 @@ Verification: VERIFIED_SUCCESS`,
   }
 
   function handleIncomingEvent(payload) {
-    const evName = payload.event;
+    const evName = payload.type || payload.event;
     const data = payload.data || {};
 
     // Append to live timeline with real-time slide-in animation
