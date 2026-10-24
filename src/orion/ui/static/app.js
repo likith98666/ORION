@@ -1894,8 +1894,17 @@ Verification: VERIFIED_SUCCESS`,
       }
     }
     if (recordedTimelineEvents.length === 0) {
-      showToast('Replay Unavailable', 'No recorded timeline events exist for this mission yet.', 'warning');
-      return;
+      if (currentMissionState) {
+        recordedTimelineEvents = [{
+          timestamp: currentMissionState.created_at || new Date().toISOString(),
+          type: 'TASK_CREATED',
+          stage: 'inspect_repository',
+          message: 'Mission initialized'
+        }];
+      } else {
+        showToast('Replay Unavailable', 'No recorded timeline events exist for this mission yet.', 'warning');
+        return;
+      }
     }
     isReplayModeActive = true;
     if (dom.missionReplayBar) dom.missionReplayBar.style.display = 'flex';
@@ -2151,17 +2160,16 @@ Verification: VERIFIED_SUCCESS`,
 
       function loop() {
         if (!document.hidden && !prefersReducedMotion) {
-          const t = (performance.now() - t0) / 1000;
-          draw(t);
-          requestAnimationFrame(loop);
+          // Zero decorative loops: render clean architectural constellation map once
+          draw(0);
         }
       }
 
       resize();
       window.addEventListener('resize', resize, { passive: true });
 
-      if (!prefersReducedMotion) {
-        requestAnimationFrame(loop);
+      if (!prefersReducedMotion && !document.hidden) {
+        loop();
       }
     });
   }
@@ -2696,6 +2704,14 @@ Verification: VERIFIED_SUCCESS`,
       if (dom.introEngineState) dom.introEngineState.textContent = 'READY';
       if (dom.introWorkspaceState) dom.introWorkspaceState.textContent = 'CONTAINED';
       if (dom.introVerifState) dom.introVerifState.textContent = 'AUTHORITATIVE';
+
+      // Update hero section telemetry from real backend health and task count
+      const heroEngine = document.getElementById('heroEngineStatus');
+      if (heroEngine) heroEngine.textContent = 'ONLINE';
+      const heroMissions = document.getElementById('heroActiveMissions');
+      if (heroMissions) heroMissions.textContent = `${data.missions_count || 0} MISSIONS`;
+      const heroReadiness = document.getElementById('heroSystemReadiness');
+      if (heroReadiness) heroReadiness.textContent = 'OPERATIONAL';
 
       // Update footer status bar
       const coreFooter = document.getElementById('coreStatusTextFooter');
