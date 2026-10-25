@@ -317,6 +317,7 @@ class PatchApplicationAuthority:
                 elif op.operation_type in (
                     PatchOperationType.MODIFY_FILE,
                     PatchOperationType.DELETE_FILE,
+                    PatchOperationType.SEARCH_REPLACE,
                 ):
                     if not target_file.exists():
                         lifecycle.transition_to(
@@ -384,7 +385,10 @@ class PatchApplicationAuthority:
                         )
                         completed_records.append(record)
 
-                    elif op.operation_type == PatchOperationType.MODIFY_FILE:
+                    elif op.operation_type in (
+                        PatchOperationType.MODIFY_FILE,
+                        PatchOperationType.SEARCH_REPLACE,
+                    ):
                         prev_content = target_file.read_text(encoding="utf-8")
                         prev_hash = hashlib.sha256(prev_content.encode("utf-8")).hexdigest().lower()
                         content = op.new_content or ""

@@ -221,6 +221,8 @@ class SWECognitiveService:
         evidence_items: Sequence[EvidenceItem] = (),
         execution_identity: ExecutionIdentity | None = None,
         fallback_on_error: bool = False,
+        test_output: str | None = None,
+        repo_index: Sequence[str] = (),
     ) -> FixProposal:
         """Perform model-assisted fix formulation within strict context boundaries."""
         diag_text = (
@@ -237,17 +239,33 @@ class SWECognitiveService:
             else "provided_diagnosis"
         )
 
-        instructions = (
-            f"Formulate a structured code repair plan based on this diagnosis:\n{diag_text}\n"
-            f"Identify target files, intended modifications, and a validation strategy."
+        instruction_parts = [
+            f"Formulate a structured code repair plan based on this evidence:\n{diag_text}\n"
+        ]
+        if test_output and test_output.strip():
+            instruction_parts.append(f"FAILING TEST OUTPUT:\n{test_output.strip()}\n")
+        if repo_index:
+            idx_sample = "\n".join(f"- {p}" for p in repo_index[:50])
+            instruction_parts.append(f"REPOSITORY STRUCTURE:\n{idx_sample}\n")
+        instruction_parts.append(
+            "Identify target files from this evidence, intended modifications, "
+            "and a validation strategy.\n"
+            "DO NOT default to or propose nonexistent files. Target files must be derived "
+            "directly from the evidence."
         )
+        instructions = "\n".join(instruction_parts)
 
         normalized_files = self._normalize_repository_files(repository_files)
+
+        exec_outputs: list[tuple[str, str]] = []
+        if test_output and test_output.strip():
+            exec_outputs.append(("failing_test_output", test_output.strip()))
 
         secure_ctx = self._assembler.build_context(
             task_objective=task_objective,
             task_instructions=instructions,
             repository_files=normalized_files,
+            execution_outputs=exec_outputs,
             evidence_items=evidence_items,
             output_format_instructions=FORMULATION_FORMAT_INSTRUCTIONS,
             workspace_root=self._workspace.repository_root,
@@ -281,11 +299,11 @@ class SWECognitiveService:
             )
         except Exception as exc:
             if fallback_on_error:
-                default_file = normalized_files[0][0] if normalized_files else "src/main.py"
+                default_file = str(normalized_files[0][0]) if normalized_files else None
                 return self.create_fallback_fix(
                     task_id=task_id,
                     execution_id=execution_id,
-                    default_file=str(default_file),
+                    default_file=default_file,
                     reason=str(exc),
                 )
             clean_msg = sanitize_error_message(f"Cognitive fix formulation failed: {exc}")
@@ -321,12 +339,13 @@ class SWECognitiveService:
     def create_fallback_fix(
         task_id: UUID | None = None,
         execution_id: UUID | None = None,
-        default_file: str = "src/main.py",
+        default_file: str | None = None,
         reason: str = "Fallback fix formulation active",
     ) -> FixProposal:
+        affected = (default_file,) if default_file else ()
         return FixProposal(
             change_intent="Deterministic fallback fix formulation",
-            affected_files=(default_file,),
+            affected_files=affected,
             proposed_modifications=(
                 "Review and correct implementation based on test failure assertions",
             ),

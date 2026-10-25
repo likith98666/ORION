@@ -20,6 +20,7 @@ class PatchOperationType(str, Enum):
     CREATE_FILE = "create_file"
     MODIFY_FILE = "modify_file"
     DELETE_FILE = "delete_file"
+    SEARCH_REPLACE = "search_replace"
 
 
 @dataclass(frozen=True)

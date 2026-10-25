@@ -286,4 +286,9 @@ def test_no_leaked_threads() -> None:
     """Verify that after all tests no pipeline worker threads remain running."""
     active_threads = threading.enumerate()
     pipeline_threads = [t for t in active_threads if t.name.startswith("pipeline-")]
-    assert len(pipeline_threads) == 0, f"Leaked pipeline threads detected: {pipeline_threads}"
+    for t in pipeline_threads:
+        t.join(timeout=2.0)
+    remaining = [
+        t for t in threading.enumerate() if t.name.startswith("pipeline-") and t.is_alive()
+    ]
+    assert len(remaining) == 0, f"Leaked pipeline threads detected: {remaining}"

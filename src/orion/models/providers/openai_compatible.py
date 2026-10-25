@@ -57,7 +57,7 @@ class OpenAICompatibleProvider(BaseModelProvider):
         self._name = name.strip() or "openai"
         self._model_name = model_name.strip() or self.DEFAULT_MODEL
         self._api_key = api_key.strip() if api_key and api_key.strip() else None
-        self._base_url = (base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
+        self._base_url = (base_url.strip() if base_url else self.DEFAULT_BASE_URL).rstrip("/")
         self._timeout_seconds = max(0.1, float(timeout_seconds))
         self._max_response_bytes = max(1024, int(max_response_bytes))
         self._max_retries = max(0, int(max_retries))

@@ -69,6 +69,8 @@ class PatchSynthesizer:
 
             self._assembler = ContextAssembler()
         self._validator = validator or PatchValidator()
+        if self._config.api_key:
+            self._validator.register_secret(self._config.api_key)
 
     @property
     def model_runtime(self) -> ModelRuntime:
@@ -158,39 +160,71 @@ class PatchSynthesizer:
             request_id=str(execution_id) if execution_id else None,
         )
 
-        try:
-            response = self._runtime.generate(self._config, model_req)
-        except Exception as exc:
-            sanitized = sanitize_error_message(str(exc))
-            if fallback_on_error:
-                return self.create_fallback_patch(
-                    fix_proposal=fix_proposal,
+        max_retries = max(1, min(self._config.max_retries, 3))
+        last_error: Exception | None = None
+        current_req = model_req
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = self._runtime.generate(self._config, current_req)
+            except Exception as exc:
+                sanitized = sanitize_error_message(str(exc))
+                if fallback_on_error:
+                    return self.create_fallback_patch(
+                        fix_proposal=fix_proposal,
+                        task_id=task_id,
+                        execution_id=execution_id,
+                        reason=f"Model generation error: {sanitized}",
+                    )
+                raise CognitiveModelUnavailableError(
+                    f"Model provider failed during patch synthesis: {sanitized}"
+                ) from exc
+
+            try:
+                return self._validator.validate_patch(
+                    raw=response.text,
+                    workspace=self._workspace,
                     task_id=task_id,
                     execution_id=execution_id,
-                    reason=f"Model generation error: {sanitized}",
+                    provider_name=self._config.provider_name,
+                    model_name=self._config.model_name,
                 )
-            raise CognitiveModelUnavailableError(
-                f"Model provider failed during patch synthesis: {sanitized}"
-            ) from exc
+            except (InvalidPatchError, PatchSynthesisError) as exc:
+                last_error = exc
+                if attempt < max_retries:
+                    clean_err = sanitize_error_message(str(exc))
+                    retry_instruction = (
+                        f"{patch_instructions}\n\n"
+                        f"PREVIOUS ATTEMPT FAILED VALIDATION:\n{clean_err}\n\n"
+                        f"Please correct the error above and provide a valid patch proposal."
+                    )
+                    retry_ctx = self._assembler.build_context(
+                        task_objective=task_objective,
+                        task_instructions=retry_instruction,
+                        repository_files=normalized_files,
+                        output_format_instructions=PATCH_FORMAT_INSTRUCTIONS,
+                        workspace_root=self._workspace.repository_root,
+                        stage="patch_synthesis_retry",
+                        execution_identity=execution_identity,
+                    )
+                    current_req = retry_ctx.to_model_request(
+                        structured_output=True,
+                        response_format={"type": "json_object"},
+                        request_id=(
+                            f"{execution_id}-retry-{attempt + 1}" if execution_id else None
+                        ),
+                    )
+                    continue
 
-        try:
-            return self._validator.validate_patch(
-                raw=response.text,
-                workspace=self._workspace,
+        if fallback_on_error:
+            return self.create_fallback_patch(
+                fix_proposal=fix_proposal,
                 task_id=task_id,
                 execution_id=execution_id,
-                provider_name=self._config.provider_name,
-                model_name=self._config.model_name,
+                reason=f"Proposal validation failure after {max_retries} retries: {last_error}",
             )
-        except (InvalidPatchError, PatchSynthesisError) as exc:
-            if fallback_on_error:
-                return self.create_fallback_patch(
-                    fix_proposal=fix_proposal,
-                    task_id=task_id,
-                    execution_id=execution_id,
-                    reason=f"Proposal validation failure: {exc}",
-                )
-            raise
+        assert last_error is not None
+        raise last_error
 
     @staticmethod
     def create_fallback_patch(
