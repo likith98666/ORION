@@ -2,12 +2,12 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1%2C460%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
+[![Tests](https://img.shields.io/badge/tests-1%2C486%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
 [![Type Checking](https://img.shields.io/badge/mypy-strict%20%7C%20238%20files%20clean-blue.svg)]()
 [![Code Quality](https://img.shields.io/badge/ruff-clean-green.svg)]()
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20third--party%20runtime-purple.svg)]()
 [![Security Invariants](https://img.shields.io/badge/security-20%2F20%20invariants%20verified-red.svg)]()
-[![Pass@1 Benchmark](https://img.shields.io/badge/Pass%401-100.0%25-success.svg)]()
+[![Harness Self-Check](https://img.shields.io/badge/harness%20self--check-10%2F10%20verified-success.svg)]()
 
 > **ORION** is an authoritative, secure, reproducible, production-grade **Autonomous Software Engineering Operating System**. It coordinates specialized technical agents to plan, formulate, execute, verify, and self-heal complex code modifications across real repositories with zero third-party runtime dependencies.
 
@@ -393,7 +393,7 @@ ORION/
 │   ├── benchmarks/             # 10-task SWE Benchmark suite
 │   ├── e2e/                    # Chrome DevTools Protocol (CDP) automated journeys
 │   ├── integration/            # Security threat model and recovery injection suites
-│   └── unit/                   # 1,400+ unit tests across all subsystems
+│   └── unit/                   # 1,480+ unit tests across all subsystems
 ├── LICENSE                     # MIT License
 ├── pyproject.toml              # Build specification and dev dependencies
 └── README.md                   # Repository landing page
