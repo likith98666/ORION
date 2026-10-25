@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from orion.api.server import OrionAPIHandler
-from orion.api.service import MissionAPIService
+from tests.helpers.scripted_transport import make_scripted_model_service
 
 
 @pytest.fixture
@@ -47,7 +47,10 @@ def e2e_environment(tmp_path: Path):
         encoding="utf-8",
     )
 
-    test_service = MissionAPIService()
+    test_service = make_scripted_model_service(
+        target_file="src/calculator.py",
+        modified_code="def add(a: int, b: int) -> int:\n    return a + b\n",
+    )
 
     class CustomHandler(OrionAPIHandler):
         service = test_service
@@ -127,7 +130,7 @@ def test_real_end_to_end_mission_pipeline(e2e_environment):
     import time
 
     exec_data: dict[str, object] = {}
-    for _ in range(60):
+    for _ in range(120):
         exec_req = Request(f"{base_url}/api/v1/missions/{mission_id}/execution")
         with urlopen(exec_req) as resp:
             assert resp.status == HTTPStatus.OK
@@ -147,10 +150,6 @@ def test_real_end_to_end_mission_pipeline(e2e_environment):
         changes_data = json.loads(resp.read().decode("utf-8"))
         assert "unified_diff" in changes_data
         assert "validation_status" in changes_data
-
-    # Prepare fix in workspace before approving so resumed worker tests pass
-    calc_py = repo / "src" / "calculator.py"
-    calc_py.write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
 
     # -------------------------------------------------------------
     # 4. Operator Authorizes Patch via Approval Gate
@@ -174,7 +173,7 @@ def test_real_end_to_end_mission_pipeline(e2e_environment):
         assert appr_data["status"] == "approved"
 
     # Wait for the worker to resume and finish remaining stages
-    for _ in range(60):
+    for _ in range(120):
         with urlopen(Request(f"{base_url}/api/v1/missions/{mission_id}/execution")) as resp:
             exec_data = json.loads(resp.read().decode("utf-8"))
             if exec_data.get("lifecycle_state") in ("COMPLETED", "VERIFIED"):

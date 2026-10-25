@@ -51,6 +51,7 @@ class OpenAICompatibleProvider(BaseModelProvider):
         base_url: str = DEFAULT_BASE_URL,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+        max_retries: int = 3,
         transport: TransportCallable | None = None,
     ) -> None:
         self._name = name.strip() or "openai"
@@ -59,7 +60,12 @@ class OpenAICompatibleProvider(BaseModelProvider):
         self._base_url = (base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
         self._timeout_seconds = max(0.1, float(timeout_seconds))
         self._max_response_bytes = max(1024, int(max_response_bytes))
+        self._max_retries = max(0, int(max_retries))
         self._transport = transport
+
+    @property
+    def max_retries(self) -> int:
+        return self._max_retries
 
     @property
     def name(self) -> str:
@@ -328,11 +334,22 @@ class OpenAICompatibleProvider(BaseModelProvider):
         )
         api_key = e.get("ORION_MODEL_API_KEY", "").strip() or None
 
-        timeout_str = e.get("ORION_MODEL_TIMEOUT", str(cls.DEFAULT_TIMEOUT_SECONDS)).strip()
+        timeout_str = (
+            e.get("ORION_MODEL_TIMEOUT_SECONDS")
+            or e.get("ORION_MODEL_TIMEOUT", str(cls.DEFAULT_TIMEOUT_SECONDS))
+        ).strip()
         try:
             timeout_seconds = float(timeout_str)
         except ValueError:
             timeout_seconds = cls.DEFAULT_TIMEOUT_SECONDS
+
+        retries_str = (
+            e.get("ORION_MODEL_MAX_RETRIES") or e.get("ORION_MODEL_RETRIES", "3")
+        ).strip()
+        try:
+            max_retries = int(retries_str)
+        except ValueError:
+            max_retries = 3
 
         return cls(
             name=name,
@@ -340,5 +357,6 @@ class OpenAICompatibleProvider(BaseModelProvider):
             api_key=api_key,
             base_url=base_url,
             timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
             transport=transport,
         )

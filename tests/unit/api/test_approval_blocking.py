@@ -13,6 +13,7 @@ from orion.api.dto import (
 )
 from orion.api.service import MissionAPIService
 from orion.core.swe.stages import SWETaskStage
+from tests.helpers.scripted_transport import make_scripted_model_service
 
 
 def _create_test_workspace(dir_path: Path) -> Path:
@@ -43,7 +44,7 @@ def test_approve_resumes_and_finishes_all_stages() -> None:
     """
     with tempfile.TemporaryDirectory() as td:
         ws_path = _create_test_workspace(Path(td))
-        service = MissionAPIService()
+        service = make_scripted_model_service()
 
         sub = TaskSubmissionRequest(
             task="Verify calculator addition",
@@ -96,7 +97,7 @@ def test_deny_ends_mission() -> None:
     """Test that decision 'deny' unblocks the worker and terminates the mission."""
     with tempfile.TemporaryDirectory() as td:
         ws_path = _create_test_workspace(Path(td))
-        service = MissionAPIService()
+        service = make_scripted_model_service()
 
         sub = TaskSubmissionRequest(
             task="Reject test mission",
@@ -140,7 +141,7 @@ def test_cancel_while_waiting() -> None:
     """Test that cancelling a waiting mission unblocks worker and moves mission to CANCELLED."""
     with tempfile.TemporaryDirectory() as td:
         ws_path = _create_test_workspace(Path(td))
-        service = MissionAPIService()
+        service = make_scripted_model_service()
 
         sub = TaskSubmissionRequest(
             task="Cancel test mission",
@@ -177,7 +178,7 @@ def test_approval_timeout() -> None:
     """Test that approval timeout expires, transitions mission to TIMED_OUT, and emits event."""
     with tempfile.TemporaryDirectory() as td:
         ws_path = _create_test_workspace(Path(td))
-        service = MissionAPIService()
+        service = make_scripted_model_service()
 
         sub = TaskSubmissionRequest(
             task="Timeout test mission",
@@ -208,7 +209,7 @@ def test_shutdown_while_waiting() -> None:
     """Test that shutting down service releases waiting worker without blocked threads."""
     with tempfile.TemporaryDirectory() as td:
         ws_path = _create_test_workspace(Path(td))
-        service = MissionAPIService()
+        service = make_scripted_model_service()
 
         sub = TaskSubmissionRequest(
             task="Shutdown test mission",
@@ -244,7 +245,7 @@ def test_server_restart_marks_waiting_mission_interrupted() -> None:
         data_dir = Path(td) / "data"
         ws_path = _create_test_workspace(Path(td) / "ws")
 
-        service1 = MissionAPIService(data_dir=data_dir)
+        service1 = make_scripted_model_service(data_dir=data_dir)
         sub = TaskSubmissionRequest(
             task="Restart test mission",
             workspace=str(ws_path),
@@ -271,7 +272,7 @@ def test_server_restart_marks_waiting_mission_interrupted() -> None:
             record1.worker_thread.join(timeout=5.0)
 
         # Restore from persisted file
-        service2 = MissionAPIService(data_dir=data_dir)
+        service2 = make_scripted_model_service(data_dir=data_dir)
         restored = service2._missions[m_id]
 
         assert restored.lifecycle_state == "INTERRUPTED"

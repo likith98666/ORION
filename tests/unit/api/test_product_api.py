@@ -18,6 +18,7 @@ from orion.api.dto import (
 )
 from orion.api.server import OrionAPIHandler
 from orion.api.service import MissionAPIService, validate_workspace_path
+from tests.helpers.scripted_transport import make_scripted_model_service
 
 
 @pytest.fixture
@@ -27,7 +28,10 @@ def product_server(tmp_path: Path):
     repo.mkdir(parents=True, exist_ok=True)
     (repo / "sample.py").write_text("def hello():\n    return 'world'\n", encoding="utf-8")
 
-    test_service = MissionAPIService()
+    test_service = make_scripted_model_service(
+        target_file="sample.py",
+        modified_code="def hello():\n    return 'world 2'\n",
+    )
 
     class CustomHandler(OrionAPIHandler):
         service = test_service

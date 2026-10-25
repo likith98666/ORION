@@ -154,6 +154,11 @@ class SWEWorkflowCoordinator:
         self._last_test_selection: TestSelectionResult | None = None
 
     @property
+    def cognitive_service(self) -> SWECognitiveService | None:
+        """Return the bound cognitive service if configured."""
+        return self._cognitive_service
+
+    @property
     def workspace(self) -> Workspace:
         """Return the bound workspace."""
         return self._workspace
@@ -182,11 +187,6 @@ class SWEWorkflowCoordinator:
     def formulated_plan(self) -> ProposedFixPlan | None:
         """Return the formulated plan if created."""
         return self._formulated_plan
-
-    @property
-    def cognitive_service(self) -> SWECognitiveService | None:
-        """Return the bound cognitive service if configured."""
-        return self._cognitive_service
 
     @property
     def last_failure_analysis(self) -> FailureAnalysisProposal | None:

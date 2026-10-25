@@ -10,6 +10,7 @@ import pytest
 from orion.api.dto import CreateMissionRequest
 from orion.api.server import OrionAPIHandler
 from orion.api.service import MissionAPIService
+from tests.helpers.scripted_transport import make_scripted_model_service
 
 
 @pytest.fixture
@@ -20,7 +21,10 @@ def running_server(tmp_path: Path):
     (repo / "file.py").write_text("print('test')", encoding="utf-8")
     (repo / "test_sample.py").write_text("def test_ok(): pass\n", encoding="utf-8")
 
-    test_service = MissionAPIService()
+    test_service = make_scripted_model_service(
+        target_file="file.py",
+        modified_code="print('test updated')\n",
+    )
 
     class CustomHandler(OrionAPIHandler):
         service = test_service

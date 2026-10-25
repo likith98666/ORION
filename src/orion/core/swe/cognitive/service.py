@@ -59,7 +59,7 @@ class SWECognitiveService:
         self,
         model_runtime: ModelRuntime,
         model_config: ModelConfig,
-        workspace: Workspace,
+        workspace: Workspace | None = None,
         context_assembler: ContextAssembler | None = None,
         validator: ProposalValidator | None = None,
         patch_synthesizer: PatchSynthesizer | None = None,
@@ -69,12 +69,16 @@ class SWECognitiveService:
             raise TypeError("model_runtime must be a ModelRuntime instance.")
         if not isinstance(model_config, ModelConfig):
             raise TypeError("model_config must be a ModelConfig instance.")
-        if not isinstance(workspace, Workspace):
+
+        effective_workspace = (
+            workspace if workspace is not None else Workspace(repository_root=Path(".").resolve())
+        )
+        if not isinstance(effective_workspace, Workspace):
             raise TypeError("workspace must be a Workspace instance.")
 
         self._runtime = model_runtime
         self._config = model_config
-        self._workspace = workspace
+        self._workspace = effective_workspace
         if context_assembler is not None:
             self._assembler = context_assembler
         else:
@@ -88,6 +92,25 @@ class SWECognitiveService:
             workspace=self._workspace,
             context_assembler=self._assembler,
             validator=patch_validator,
+        )
+
+    def for_workspace(self, workspace: Workspace) -> SWECognitiveService:
+        """Create a new SWECognitiveService bound to a specific mission workspace."""
+        if not isinstance(workspace, Workspace):
+            raise TypeError("workspace must be a Workspace instance.")
+        return SWECognitiveService(
+            model_runtime=self._runtime,
+            model_config=self._config,
+            workspace=workspace,
+            context_assembler=self._assembler,
+            validator=self._validator,
+            patch_synthesizer=PatchSynthesizer(
+                model_runtime=self._runtime,
+                model_config=self._config,
+                workspace=workspace,
+                context_assembler=self._assembler,
+                validator=self._patch_synthesizer.validator if self._patch_synthesizer else None,
+            ),
         )
 
     @property

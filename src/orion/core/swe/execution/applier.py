@@ -337,12 +337,12 @@ class PatchApplicationAuthority:
 
                     # Hash check
                     current_content = target_file.read_text(encoding="utf-8")
-                    current_hash = (
-                        hashlib.sha256(current_content.encode("utf-8")).hexdigest().lower()
-                    )
+                    text_hash = hashlib.sha256(current_content.encode("utf-8")).hexdigest().lower()
+                    raw_bytes = target_file.read_bytes()
+                    raw_hash = hashlib.sha256(raw_bytes).hexdigest().lower()
 
                     if op.expected_hash is not None and op.expected_hash:
-                        if op.expected_hash.lower() != current_hash:
+                        if op.expected_hash.lower() not in (text_hash, raw_hash):
                             lifecycle.transition_to(
                                 PatchExecutionState.FAILED,
                                 reason="Stale hash detected",
@@ -357,7 +357,7 @@ class PatchApplicationAuthority:
                                 remaining_operations=proposal.operations,
                                 error=(
                                     f"Stale hash on '{sanitized_path}': "
-                                    f"expected {op.expected_hash}, got {current_hash}."
+                                    f"expected {op.expected_hash}, got {text_hash}."
                                 ),
                                 affected_files=proposal.affected_files,
                             )
@@ -508,11 +508,16 @@ class PatchApplicationAuthority:
 
             # Record OBSERVED evidence in EvidenceLedger for each applied file change
             for rec in completed_records:
+                ev_content = (
+                    proposal.unified_diff[:4000]
+                    if proposal.unified_diff and proposal.unified_diff.strip()
+                    else f"Applied {rec.operation_type.value} to '{rec.path}'"
+                )
                 self._record_evidence(
                     stage=SWETaskStage.IMPLEMENT_CHANGE,
                     category=EvidenceCategory.FILE_CHANGE,
                     summary=f"Applied {rec.operation_type.value} to '{rec.path}'",
-                    content=proposal.unified_diff[:4000],
+                    content=ev_content,
                     task_id=proposal.task_id,
                     execution_id=effective_execution_id,
                     metadata={

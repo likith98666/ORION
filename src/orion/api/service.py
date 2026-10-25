@@ -36,6 +36,7 @@ from orion.api.dto import (
     VerificationDetailDTO,
 )
 from orion.config.app_config import AppConfig
+from orion.config.model_config import ModelConfig
 from orion.core.agents.capabilities import AgentCapability
 from orion.core.agents.models import Agent
 from orion.core.agents.permission_policy import AgentPermissionPolicy
@@ -93,6 +94,7 @@ from orion.core.security.approval_repository_memory import InMemoryApprovalRepos
 from orion.core.security.approval_service import ApprovalService
 from orion.core.security.redaction import RedactionEngine
 from orion.core.swe.cognitive.patch_approval import PatchApprovalPackage
+from orion.core.swe.cognitive.service import SWECognitiveService
 from orion.core.swe.coordinator import STAGE_ORDER, SWEWorkflowCoordinator
 from orion.core.swe.evidence import (
     EvidenceCategory,
@@ -108,6 +110,16 @@ from orion.core.verification.engine import VerificationEngine
 from orion.core.verification.repository_memory import InMemoryVerificationRepository
 from orion.core.verification.service import VerificationService
 from orion.core.workspace.models import Workspace
+from orion.models.errors import sanitize_error_message
+from orion.models.providers.alternate import AlternateModelProvider
+from orion.models.providers.mock import MockModelProvider
+from orion.models.providers.openai_compatible import (
+    OpenAICompatibleProvider,
+    TransportCallable,
+)
+from orion.models.providers.registry import ModelProviderRegistry
+from orion.models.runtime.runtime import ModelRuntime
+from orion.models.selection.selector import ModelSelector
 
 
 def validate_workspace_path(path_str: str) -> Path:
@@ -185,6 +197,10 @@ class MissionAPIService:
         default_workspace_path: Path | str | None = None,
         config: AppConfig | None = None,
         data_dir: Path | str | None = None,
+        model_config: ModelConfig | None = None,
+        model_runtime: ModelRuntime | None = None,
+        cognitive_service: SWECognitiveService | None = None,
+        model_transport: TransportCallable | None = None,
     ) -> None:
         self._missions: dict[UUID, MissionRecord] = {}
         self._start_time = time.time()
@@ -195,7 +211,15 @@ class MissionAPIService:
         self._data_dir: Path | None = (
             Path(data_dir).resolve() if data_dir is not None else self._config.data_dir
         )
-        self._redaction_engine = RedactionEngine(secrets=self._config.known_secrets)
+        self._model_config = model_config or ModelConfig.from_env()
+        self._model_transport = model_transport
+        self._model_runtime: ModelRuntime | None = model_runtime
+        self._cognitive_service: SWECognitiveService | None = cognitive_service
+
+        known_secrets = set(self._config.known_secrets)
+        if self._model_config.api_key:
+            known_secrets.add(self._model_config.api_key)
+        self._redaction_engine = RedactionEngine(secrets=tuple(known_secrets))
         self._is_shutting_down: bool = False
         self._mission_plans: dict[UUID, tuple[MissionPlan, MissionTaskGraph]] = {}
         self._mission_memories: dict[UUID, MissionMemory] = {}
@@ -208,7 +232,53 @@ class MissionAPIService:
         self._policy_engine = PolicyEngine()
         self._tracer = DistributedTracer()
         self._system_optimizer = SystemOptimizer(self._tracer)
+
+        if self._model_runtime is None and self._model_config.provider_name != "mock":
+            registry = ModelProviderRegistry()
+            p_name = self._model_config.provider_name
+            if p_name in ("openai_compatible", "openai"):
+                provider = OpenAICompatibleProvider(
+                    name=p_name,
+                    model_name=self._model_config.model_name or "gpt-4o",
+                    api_key=self._model_config.api_key,
+                    base_url=self._model_config.base_url or "https://api.openai.com/v1",
+                    timeout_seconds=self._model_config.timeout_seconds,
+                    max_response_bytes=self._model_config.max_response_bytes,
+                    max_retries=self._model_config.max_retries,
+                    transport=self._model_transport,
+                )
+                registry.register(provider)
+            elif p_name == "alternate":
+                registry.register(AlternateModelProvider())
+            else:
+                registry.register(MockModelProvider())
+            selector = ModelSelector(registry=registry)
+            self._model_runtime = ModelRuntime(selector=selector)
+
+        if self._cognitive_service is None and self._model_runtime is not None:
+            root_ws = Workspace(repository_root=self._default_workspace_path or Path(".").resolve())
+            self._cognitive_service = SWECognitiveService(
+                model_runtime=self._model_runtime,
+                model_config=self._model_config,
+                workspace=root_ws,
+            )
+
         self._load_persisted_missions()
+
+    @property
+    def model_config(self) -> ModelConfig:
+        """Return the active model configuration."""
+        return self._model_config
+
+    @property
+    def model_runtime(self) -> ModelRuntime | None:
+        """Return the initialized model runtime, if any."""
+        return self._model_runtime
+
+    @property
+    def cognitive_service(self) -> SWECognitiveService | None:
+        """Return the root cognitive service, if any."""
+        return self._cognitive_service
 
     def _save_mission(self, record: MissionRecord) -> None:
         """Persist mission state, timeline, evidence, and report to disk if configured."""
@@ -294,11 +364,17 @@ class MissionAPIService:
                 verif_eng = VerificationEngine(verification_service=verif_svc)
                 rec_coord = RecoveryCoordinator(recovery_engine=RecoveryEngine())
 
+                mission_cog = (
+                    self._cognitive_service.for_workspace(ws)
+                    if self._cognitive_service is not None
+                    else None
+                )
                 coord = SWEWorkflowCoordinator(
                     workspace=ws,
                     tool_executor=tool_exec,
                     verification_engine=verif_eng,
                     recovery_coordinator=rec_coord,
+                    cognitive_service=mission_cog,
                     mission_id=m_id,
                     task_id=t_id,
                 )
@@ -688,11 +764,17 @@ class MissionAPIService:
             execution_id=execution_id,
         )
 
+        mission_cognitive = (
+            self._cognitive_service.for_workspace(workspace)
+            if self._cognitive_service is not None
+            else None
+        )
         coordinator = SWEWorkflowCoordinator(
             workspace=workspace,
             tool_executor=tool_executor,
             verification_engine=verification_engine,
             recovery_coordinator=recovery_coordinator,
+            cognitive_service=mission_cognitive,
             mission_id=mission_id,
             task_id=task_id,
             telemetry_context=telemetry,
@@ -1616,6 +1698,42 @@ class MissionAPIService:
                 ):
                     coord.complete_stage(SWETaskStage.FORMULATE_FIX)
                 else:
+                    # Check provider and cognitive service availability
+                    if (
+                        self._model_config.provider_name == "mock"
+                        or coord.cognitive_service is None
+                    ):
+                        fail_msg = (
+                            "Model unavailable: provider is 'mock' or cognitive service unwired. "
+                            "A real model is required to formulate fixes and synthesize patches."
+                        )
+                        with record.lock:
+                            record.lifecycle_state = "FAILED"
+                            record.status = "failed"
+                            record.last_error = fail_msg
+                        self.emit_event(
+                            mission_id,
+                            "MODEL_UNAVAILABLE",
+                            {
+                                "provider": self._model_config.provider_name,
+                                "reason": "mock_provider_or_unwired",
+                                "detail": fail_msg,
+                                "summary": "Model unavailable: real model required.",
+                            },
+                            level="error",
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "TASK_TERMINATED",
+                            {
+                                "reason": fail_msg,
+                                "summary": "Task execution terminated: model unavailable.",
+                            },
+                            level="error",
+                        )
+                        self._save_mission(record)
+                        return
+
                     record.lifecycle_state = "FORMULATING_FIX"
                     self.emit_event(
                         mission_id,
@@ -1627,10 +1745,79 @@ class MissionAPIService:
                         },
                     )
                     coord.advance_stage(SWETaskStage.FORMULATE_FIX)
-                    fix_prop = coord.formulate_fix(agent=agent, fallback_on_error=True)
-                    patch_prop = coord.synthesize_patch(
-                        agent=agent, fix_proposal=fix_prop, fallback_on_error=True
+                    try:
+                        fix_prop = coord.formulate_fix(agent=agent, fallback_on_error=False)
+                        patch_prop = coord.synthesize_patch(
+                            agent=agent, fix_proposal=fix_prop, fallback_on_error=False
+                        )
+                    except Exception as exc:
+                        raw_err = str(exc)
+                        k = self._model_config.api_key
+                        secrets = (k,) if k else ()
+                        clean_err = sanitize_error_message(raw_err, secrets=secrets)
+                        fail_msg = f"Model execution failed or endpoint unreachable: {clean_err}"
+                        with record.lock:
+                            record.lifecycle_state = "FAILED"
+                            record.status = "failed"
+                            record.last_error = fail_msg
+                        self.emit_event(
+                            mission_id,
+                            "MODEL_UNAVAILABLE",
+                            {
+                                "provider": self._model_config.provider_name,
+                                "error": clean_err,
+                                "summary": f"Model unavailable: {clean_err}",
+                            },
+                            level="error",
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "TASK_TERMINATED",
+                            {
+                                "reason": fail_msg,
+                                "summary": "Task execution terminated: model call failed.",
+                            },
+                            level="error",
+                        )
+                        self._save_mission(record)
+                        return
+
+                    # An empty patch must never be applied or reported as progress
+                    is_patch_empty = not patch_prop.operations and not (
+                        patch_prop.unified_diff and patch_prop.unified_diff.strip()
                     )
+                    if is_patch_empty:
+                        fail_msg = (
+                            "Synthesized patch is empty; no changes proposed by the model. "
+                            "Empty patches cannot be applied or reported as progress."
+                        )
+                        with record.lock:
+                            record.lifecycle_state = "FAILED"
+                            record.status = "failed"
+                            record.last_error = fail_msg
+                        self.emit_event(
+                            mission_id,
+                            "MODEL_UNAVAILABLE",
+                            {
+                                "provider": self._model_config.provider_name,
+                                "reason": "empty_patch",
+                                "detail": fail_msg,
+                                "summary": "Model produced empty patch; failing mission cleanly.",
+                            },
+                            level="error",
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "TASK_TERMINATED",
+                            {
+                                "reason": fail_msg,
+                                "summary": "Task execution terminated: empty patch rejected.",
+                            },
+                            level="error",
+                        )
+                        self._save_mission(record)
+                        return
+
                     self.emit_event(
                         mission_id,
                         "PATCH_PROPOSED",
@@ -1739,6 +1926,25 @@ class MissionAPIService:
             ):
                 if record.cancelled:
                     return
+
+                prop = record.pending_approval.patch_proposal
+                if prop is None or (
+                    not prop.operations and not (prop.unified_diff and prop.unified_diff.strip())
+                ):
+                    fail_msg = "Cannot apply empty patch."
+                    with record.lock:
+                        record.lifecycle_state = "FAILED"
+                        record.status = "failed"
+                        record.last_error = fail_msg
+                    self.emit_event(
+                        mission_id,
+                        "TASK_TERMINATED",
+                        {"reason": fail_msg, "summary": "Patch application failed: empty patch."},
+                        level="error",
+                    )
+                    self._save_mission(record)
+                    return
+
                 record.lifecycle_state = "APPLYING"
                 self.emit_event(
                     mission_id,
