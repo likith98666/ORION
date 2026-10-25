@@ -179,7 +179,14 @@ def _launch_headless_chrome(port: int = 9222) -> subprocess.Popen[Any]:
         "about:blank",
     ]
     proc = subprocess.Popen(cmd)
-    time.sleep(1.2)
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=0.5) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
     return proc
 
 
