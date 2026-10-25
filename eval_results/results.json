@@ -1,0 +1,51 @@
+{
+  "timestamp": "2026-10-25T06:29:32.780540+00:00",
+  "commit_hash": "25d4144",
+  "model_name": "none (mock)",
+  "provider_name": "mock",
+  "base_url": null,
+  "task_count": 32,
+  "trials_per_task": 3,
+  "configs": {
+    "model_single_shot": {
+      "config_name": "model_single_shot",
+      "total_trials": 96,
+      "passed_trials": 0,
+      "pass_rate_pct": 0.0,
+      "failure_counts": {
+        "model_unavailable": 96
+      },
+      "total_model_calls": 0,
+      "total_tokens": 0,
+      "total_cost_usd": 0.0,
+      "avg_latency_ms": 0.0
+    },
+    "orion_no_recovery": {
+      "config_name": "orion_no_recovery",
+      "total_trials": 96,
+      "passed_trials": 0,
+      "pass_rate_pct": 0.0,
+      "failure_counts": {
+        "model_unavailable": 96
+      },
+      "total_model_calls": 0,
+      "total_tokens": 0,
+      "total_cost_usd": 0.0,
+      "avg_latency_ms": 0.0
+    },
+    "orion_with_recovery": {
+      "config_name": "orion_with_recovery",
+      "total_trials": 96,
+      "passed_trials": 0,
+      "pass_rate_pct": 0.0,
+      "failure_counts": {
+        "model_unavailable": 96
+      },
+      "total_model_calls": 0,
+      "total_tokens": 0,
+      "total_cost_usd": 0.0,
+      "avg_latency_ms": 0.0
+    }
+  },
+  "trial_count": 288
+}

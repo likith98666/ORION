@@ -2,8 +2,8 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1%2C486%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
-[![Type Checking](https://img.shields.io/badge/mypy-strict%20%7C%20238%20files%20clean-blue.svg)]()
+[![Tests](https://img.shields.io/badge/tests-1%2C498%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
+[![Type Checking](https://img.shields.io/badge/mypy-strict%20%7C%20244%20files%20clean-blue.svg)]()
 [![Code Quality](https://img.shields.io/badge/ruff-clean-green.svg)]()
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20third--party%20runtime-purple.svg)]()
 [![Security Invariants](https://img.shields.io/badge/security-20%2F20%20invariants%20verified-red.svg)]()
@@ -342,6 +342,14 @@ python -m pytest tests/e2e/test_smoke_controls.py -v
 | **Failure-Injection Recovery Rate** | Recovery Architecture | **4/4 modes resolved** | Synthetic error regression suite |
 | **Security Threat Model Invariance** | Sandbox Containment | **8/8 threat vectors blocked** | Penetration test suite |
 | **Verification Authority Integrity** | Verification Guarantee | **Verified** | `VerificationEngine` certificate check |
+
+### Empirical Evaluation Suite (`python -m orion.eval`)
+
+ORION v2.0 includes a comprehensive empirical evaluation suite across **32 unseen tasks** in dynamically generated throwaway repositories spanning 7 defect categories (`logic_bug`, `wrong_exception`, `missing_validation`, `type_error`, `off_by_one`, `edge_case`, `small_feature`).
+
+- **Full Results Document**: [docs/RESULTS.md](file:///c:/Users/LIKITH/ORION/docs/RESULTS.md)
+- **Raw Evaluation Data**: `eval_results/results.json` and `eval_results/raw_trials.jsonl`
+- **Reproduce with configured LLM**: `python -m orion.eval`
 
 ---
 
