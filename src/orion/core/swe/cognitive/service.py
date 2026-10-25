@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from orion.config.model_config import ModelConfig
+from orion.core.observability.tracer import DistributedTracer
 from orion.core.swe.cognitive.contracts import (
     FailureAnalysisProposal,
     FixProposal,
@@ -22,6 +24,7 @@ from orion.core.swe.cognitive.patch_validator import PatchValidator
 from orion.core.swe.cognitive.validator import ProposalValidator
 from orion.core.swe.evidence import EvidenceItem
 from orion.core.workspace.models import ExecutionIdentity, Workspace
+from orion.models.contracts import ModelRequest, ModelResponse
 from orion.models.errors import sanitize_error_message
 from orion.models.runtime.runtime import ModelRuntime
 
@@ -64,6 +67,8 @@ class SWECognitiveService:
         validator: ProposalValidator | None = None,
         patch_synthesizer: PatchSynthesizer | None = None,
         patch_validator: PatchValidator | None = None,
+        tracer: DistributedTracer | None = None,
+        on_model_call: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         if not isinstance(model_runtime, ModelRuntime):
             raise TypeError("model_runtime must be a ModelRuntime instance.")
@@ -79,6 +84,8 @@ class SWECognitiveService:
         self._runtime = model_runtime
         self._config = model_config
         self._workspace = effective_workspace
+        self._tracer = tracer
+        self._on_model_call = on_model_call
         if context_assembler is not None:
             self._assembler = context_assembler
         else:
@@ -92,7 +99,92 @@ class SWECognitiveService:
             workspace=self._workspace,
             context_assembler=self._assembler,
             validator=patch_validator,
+            tracer=self._tracer,
+            on_model_call=self._on_model_call,
         )
+
+    def _record_model_call(
+        self,
+        stage: str,
+        request: ModelRequest,
+        response: ModelResponse,
+        latency_ms: float,
+        task_id: UUID | None = None,
+        execution_id: UUID | None = None,
+    ) -> None:
+        """Record model execution metrics into telemetry spans and timeline event callback."""
+        in_tok = (
+            response.input_tokens
+            if response.input_tokens is not None
+            else (len(request.prompt) // 4)
+        )
+        out_tok = (
+            response.output_tokens
+            if response.output_tokens is not None
+            else (len(response.text) // 4)
+        )
+        cost_usd = round((in_tok * 0.0000025) + (out_tok * 0.000010), 6)
+
+        if self._tracer is not None:
+            span_attrs: dict[str, Any] = {
+                "component": "cognitive_service",
+                "stage": stage,
+                "provider": response.provider_name or self._config.provider_name,
+                "model": response.model_name or self._config.model_name,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "cost_usd": cost_usd,
+                "latency_ms": latency_ms,
+            }
+            if task_id:
+                span_attrs["task_id"] = str(task_id)
+            if execution_id:
+                span_attrs["execution_id"] = str(execution_id)
+                span_attrs["mission_id"] = str(execution_id)
+            with self._tracer.start_as_current_span(
+                name=f"cognitive_{stage}",
+                attributes=span_attrs,
+            ):
+                pass
+
+        if self._on_model_call is not None:
+            self._on_model_call(
+                {
+                    "stage": stage,
+                    "provider": response.provider_name or self._config.provider_name,
+                    "model": response.model_name or self._config.model_name,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "cost_usd": cost_usd,
+                    "latency_ms": latency_ms,
+                    "mission_id": str(execution_id) if execution_id else None,
+                    "task_id": str(task_id) if task_id else None,
+                    "summary": (
+                        f"Model call [{stage}]: {in_tok} in, {out_tok} out "
+                        f"({latency_ms:.1f}ms, ${cost_usd:.6f})"
+                    ),
+                }
+            )
+
+    @property
+    def tracer(self) -> DistributedTracer | None:
+        return self._tracer
+
+    @tracer.setter
+    def tracer(self, value: DistributedTracer | None) -> None:
+        self._tracer = value
+        if self._patch_synthesizer is not None:
+            self._patch_synthesizer._tracer = value
+
+    @property
+    def on_model_call(self) -> Callable[[dict[str, Any]], None] | None:
+        return self._on_model_call
+
+    @on_model_call.setter
+    def on_model_call(self, value: Callable[[dict[str, Any]], None] | None) -> None:
+        self._on_model_call = value
+        if self._patch_synthesizer is not None:
+            self._patch_synthesizer._on_model_call = value
 
     def for_workspace(self, workspace: Workspace) -> SWECognitiveService:
         """Create a new SWECognitiveService bound to a specific mission workspace."""
@@ -104,12 +196,16 @@ class SWECognitiveService:
             workspace=workspace,
             context_assembler=self._assembler,
             validator=self._validator,
+            tracer=self._tracer,
+            on_model_call=self._on_model_call,
             patch_synthesizer=PatchSynthesizer(
                 model_runtime=self._runtime,
                 model_config=self._config,
                 workspace=workspace,
                 context_assembler=self._assembler,
                 validator=self._patch_synthesizer.validator if self._patch_synthesizer else None,
+                tracer=self._tracer,
+                on_model_call=self._on_model_call,
             ),
         )
 
@@ -185,8 +281,18 @@ class SWECognitiveService:
             request_id=str(execution_id) if execution_id else None,
         )
 
+        t_start = time.perf_counter()
         try:
             response = self._runtime.generate(self._config, model_req)
+            t_latency = (time.perf_counter() - t_start) * 1000
+            self._record_model_call(
+                stage="analyze_failure",
+                request=model_req,
+                response=response,
+                latency_ms=t_latency,
+                task_id=task_id,
+                execution_id=execution_id,
+            )
             proposal = self._validator.validate_failure_analysis(response.text, self._workspace)
             # Bind execution provenance
             return FailureAnalysisProposal(
@@ -279,8 +385,18 @@ class SWECognitiveService:
             request_id=str(execution_id) if execution_id else None,
         )
 
+        t_start = time.perf_counter()
         try:
             response = self._runtime.generate(self._config, model_req)
+            t_latency = (time.perf_counter() - t_start) * 1000
+            self._record_model_call(
+                stage="formulate_fix",
+                request=model_req,
+                response=response,
+                latency_ms=t_latency,
+                task_id=task_id,
+                execution_id=execution_id,
+            )
             proposal = self._validator.validate_fix_proposal(response.text, self._workspace)
             return FixProposal(
                 change_intent=proposal.change_intent,

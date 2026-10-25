@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import queue
 import threading
@@ -158,6 +159,11 @@ def validate_workspace_path(path_str: str) -> Path:
     return p
 
 
+_active_mission_id: contextvars.ContextVar[UUID | None] = contextvars.ContextVar(
+    "_active_mission_id", default=None
+)
+
+
 @dataclass
 class MissionRecord:
     """Internal record tracking an active or completed mission."""
@@ -261,7 +267,14 @@ class MissionAPIService:
                 model_runtime=self._model_runtime,
                 model_config=self._model_config,
                 workspace=root_ws,
+                tracer=self._tracer,
+                on_model_call=self._handle_model_call,
             )
+        elif self._cognitive_service is not None:
+            if getattr(self._cognitive_service, "tracer", None) is None:
+                self._cognitive_service.tracer = self._tracer
+            if getattr(self._cognitive_service, "on_model_call", None) is None:
+                self._cognitive_service.on_model_call = self._handle_model_call
 
         self._load_persisted_missions()
 
@@ -279,6 +292,30 @@ class MissionAPIService:
     def cognitive_service(self) -> SWECognitiveService | None:
         """Return the root cognitive service, if any."""
         return self._cognitive_service
+
+    def _handle_model_call(self, call_info: dict[str, Any]) -> None:
+        """Receive model execution telemetry and emit MODEL_CALL timeline event."""
+        mid = _active_mission_id.get()
+        if not mid and "mission_id" in call_info and call_info["mission_id"]:
+            try:
+                mid = UUID(str(call_info["mission_id"]))
+            except Exception:
+                mid = None
+        if mid is not None:
+            self.emit_event(
+                mission_id=mid,
+                event_type="MODEL_CALL",
+                data={
+                    "stage": call_info.get("stage", "model_call"),
+                    "provider": call_info.get("provider", ""),
+                    "model": call_info.get("model", ""),
+                    "input_tokens": call_info.get("input_tokens", 0),
+                    "output_tokens": call_info.get("output_tokens", 0),
+                    "cost_usd": call_info.get("cost_usd", 0.0),
+                    "latency_ms": round(float(call_info.get("latency_ms", 0.0)), 2),
+                    "summary": call_info.get("summary", "Model call completed"),
+                },
+            )
 
     def _save_mission(self, record: MissionRecord) -> None:
         """Persist mission state, timeline, evidence, and report to disk if configured."""
@@ -1623,6 +1660,13 @@ class MissionAPIService:
         coord = record.coordinator
         agent = record.agent
 
+        if coord.cognitive_service is not None:
+            if getattr(coord.cognitive_service, "tracer", None) is None:
+                coord.cognitive_service.tracer = self._tracer
+            if getattr(coord.cognitive_service, "on_model_call", None) is None:
+                coord.cognitive_service.on_model_call = self._handle_model_call
+
+        token = _active_mission_id.set(mission_id)
         try:
             if record.cancelled:
                 return
@@ -2037,7 +2081,42 @@ class MissionAPIService:
                         "RECOVERY_STARTED",
                         {"summary": "Executing bounded recovery strategy"},
                     )
-                    rec_report = coord.initiate_bounded_recovery(agent=agent)
+                    emitted_attempts: set[int] = set()
+
+                    def _handle_recovery_attempt(att: Any, attempt_num: int) -> None:
+                        emitted_attempts.add(attempt_num)
+                        strat_val = (
+                            att.strategy.value
+                            if hasattr(att.strategy, "value")
+                            else str(att.strategy)
+                        )
+                        state_val = (
+                            att.state.value if hasattr(att.state, "value") else str(att.state)
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "RECOVERY_ATTEMPT",
+                            {
+                                "attempt_number": attempt_num,
+                                "strategy": strat_val,
+                                "state": state_val,
+                                "outcome": getattr(att, "outcome", str(state_val)),
+                                "summary": (
+                                    f"Recovery attempt {attempt_num} ({strat_val}): "
+                                    f"{getattr(att, 'outcome', str(state_val))}"
+                                ),
+                            },
+                            level="info" if state_val == "succeeded" else "warning",
+                        )
+
+                    rec_report = coord.initiate_bounded_recovery(
+                        agent=agent,
+                        on_attempt=_handle_recovery_attempt,
+                    )
+                    for idx, att in enumerate(rec_report.attempts, start=1):
+                        if idx not in emitted_attempts:
+                            _handle_recovery_attempt(att, idx)
+
                     rollback_done = any(
                         att.rollback_record is not None and att.rollback_record.success
                         for att in rec_report.attempts
@@ -2154,6 +2233,8 @@ class MissionAPIService:
                 {"error": str(exc), "summary": f"Pipeline halted: {exc}"},
                 level="error",
             )
+        finally:
+            _active_mission_id.reset(token)
 
     # -------------------------------------------------------------
     # Stage-by-Stage Manual API Controls (Backward Compatible)

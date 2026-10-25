@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -532,7 +532,7 @@ class SWEWorkflowCoordinator:
         if self._current_stage != SWETaskStage.ANALYZE_FAILURE:
             raise WorkflowSequenceError(f"Cannot analyze failure during stage '{stage_val}'.")
 
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         effective_output = test_output if test_output is not None else self._last_test_output
         tg = getattr(self, "_task_graph", None)
         plan_obj = getattr(tg, "plan", None)
@@ -708,7 +708,7 @@ class SWEWorkflowCoordinator:
         if self._current_stage != SWETaskStage.FORMULATE_FIX:
             raise WorkflowSequenceError(f"Cannot formulate fix during stage '{stage_val}'.")
 
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         effective_diagnosis = (
             diagnosis
             if diagnosis is not None
@@ -800,7 +800,7 @@ class SWEWorkflowCoordinator:
         if self._current_stage not in (SWETaskStage.FORMULATE_FIX, SWETaskStage.IMPLEMENT_CHANGE):
             raise WorkflowSequenceError(f"Cannot synthesize patch during stage '{stage_val}'.")
 
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         target_fix = fix_proposal or self._last_fix_proposal
         if target_fix is None:
             raise WorkflowSequenceError("Cannot synthesize patch before a fix is formulated.")
@@ -1084,9 +1084,10 @@ class SWEWorkflowCoordinator:
         claimed_category: FailureCategory | None = None,
         claimed_strategy: RecoveryStrategy | None = None,
         execution_id: UUID | None = None,
+        on_attempt: Callable[[Any, int], None] | None = None,
     ) -> RecoveryAuditReport:
         """Execute bounded self-healing recovery loop using SWERecoveryCoordinator."""
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         outcome_vr = (
             self._last_phase5_outcome.verification_result if self._last_phase5_outcome else None
         )
@@ -1118,6 +1119,7 @@ class SWEWorkflowCoordinator:
             claimed_strategy=claimed_strategy,
             budget=budget,
             policy=policy,
+            on_attempt=on_attempt,
         )
         self._last_recovery_report = report
         return report

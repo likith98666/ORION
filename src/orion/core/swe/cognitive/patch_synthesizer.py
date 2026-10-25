@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from orion.config.model_config import ModelConfig
+from orion.core.observability.tracer import DistributedTracer
 from orion.core.swe.cognitive.contracts import FixProposal
 from orion.core.swe.cognitive.errors import (
     CognitiveModelUnavailableError,
@@ -17,6 +19,7 @@ from orion.core.swe.cognitive.errors import (
 from orion.core.swe.cognitive.patch_contracts import PatchProposal
 from orion.core.swe.cognitive.patch_validator import PatchValidator
 from orion.core.workspace.models import ExecutionIdentity, Workspace
+from orion.models.contracts import ModelRequest, ModelResponse
 from orion.models.errors import sanitize_error_message
 from orion.models.runtime.runtime import ModelRuntime
 
@@ -51,6 +54,8 @@ class PatchSynthesizer:
         workspace: Workspace,
         context_assembler: ContextAssembler | None = None,
         validator: PatchValidator | None = None,
+        tracer: DistributedTracer | None = None,
+        on_model_call: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         if not isinstance(model_runtime, ModelRuntime):
             raise TypeError("model_runtime must be a ModelRuntime instance.")
@@ -62,6 +67,8 @@ class PatchSynthesizer:
         self._runtime = model_runtime
         self._config = model_config
         self._workspace = workspace
+        self._tracer = tracer
+        self._on_model_call = on_model_call
         if context_assembler is not None:
             self._assembler = context_assembler
         else:
@@ -71,6 +78,69 @@ class PatchSynthesizer:
         self._validator = validator or PatchValidator()
         if self._config.api_key:
             self._validator.register_secret(self._config.api_key)
+
+    def _record_model_call(
+        self,
+        stage: str,
+        request: ModelRequest,
+        response: ModelResponse,
+        latency_ms: float,
+        task_id: UUID | None = None,
+        execution_id: UUID | None = None,
+    ) -> None:
+        """Record model execution metrics into telemetry spans and timeline event callback."""
+        in_tok = (
+            response.input_tokens
+            if response.input_tokens is not None
+            else (len(request.prompt) // 4)
+        )
+        out_tok = (
+            response.output_tokens
+            if response.output_tokens is not None
+            else (len(response.text) // 4)
+        )
+        cost_usd = round((in_tok * 0.0000025) + (out_tok * 0.000010), 6)
+
+        if self._tracer is not None:
+            span_attrs: dict[str, Any] = {
+                "component": "cognitive_service",
+                "stage": stage,
+                "provider": response.provider_name or self._config.provider_name,
+                "model": response.model_name or self._config.model_name,
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "cost_usd": cost_usd,
+                "latency_ms": latency_ms,
+            }
+            if task_id:
+                span_attrs["task_id"] = str(task_id)
+            if execution_id:
+                span_attrs["execution_id"] = str(execution_id)
+                span_attrs["mission_id"] = str(execution_id)
+            with self._tracer.start_as_current_span(
+                name=f"cognitive_{stage}",
+                attributes=span_attrs,
+            ):
+                pass
+
+        if self._on_model_call is not None:
+            self._on_model_call(
+                {
+                    "stage": stage,
+                    "provider": response.provider_name or self._config.provider_name,
+                    "model": response.model_name or self._config.model_name,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "cost_usd": cost_usd,
+                    "latency_ms": latency_ms,
+                    "mission_id": str(execution_id) if execution_id else None,
+                    "task_id": str(task_id) if task_id else None,
+                    "summary": (
+                        f"Model call [{stage}]: {in_tok} in, {out_tok} out "
+                        f"({latency_ms:.1f}ms, ${cost_usd:.6f})"
+                    ),
+                }
+            )
 
     @property
     def model_runtime(self) -> ModelRuntime:
@@ -165,8 +235,18 @@ class PatchSynthesizer:
         current_req = model_req
 
         for attempt in range(max_retries + 1):
+            t_start = time.perf_counter()
             try:
                 response = self._runtime.generate(self._config, current_req)
+                t_latency = (time.perf_counter() - t_start) * 1000
+                self._record_model_call(
+                    stage="patch_synthesis",
+                    request=current_req,
+                    response=response,
+                    latency_ms=t_latency,
+                    task_id=task_id,
+                    execution_id=execution_id,
+                )
             except Exception as exc:
                 sanitized = sanitize_error_message(str(exc))
                 if fallback_on_error:
