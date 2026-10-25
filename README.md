@@ -329,18 +329,19 @@ python -m pytest tests/e2e/test_smoke_controls.py -v
 
 ---
 
-## 11. Empirical Benchmarks & Evaluation
+## 11. Evaluation & Harness Self-Check
 
-All metrics are derived from the standardized 10-task SWE Benchmark suite (`tests/benchmarks/`):
+> [!NOTE]
+> **Honest Labeling Disclosure**: The 10-task benchmark suite validates **evaluation harness plumbing**, subprocess sandboxing (`shell=False`), and verification certificate generation using deterministic canonical scenarios. It does **not** claim autonomous model capability or zero-shot benchmark scores. Real model fix performance is governed by the configured LLM provider and token budget.
 
-| Evaluation Metric | Target | Measured Result | Verification Method |
+| Evaluation Metric | Scope | Measured Result | Verification Method |
 | :--- | :--- | :--- | :--- |
-| **Pass@1 Benchmark Accuracy** | $\ge 95.0\%$ | **100.0%** (30/30 across 3 trials) | Isolated subprocess execution |
-| **Unassisted Baseline Defect Rate** | $0.0\%$ | **0.0%** (0/10 passed without fix) | Physical failure confirmation |
-| **Median Task Resolution Latency** | $< 2.0\text{s}$ | **0.773s** | Distributed trace timer |
-| **Failure-Injection Recovery Rate** | $100\%$ | **4/4 modes resolved** | Synthetic error regression suite |
-| **Security Threat Model Invariance** | $100\%$ | **8/8 threat vectors blocked** | Penetration test suite |
-| **Verification Authority Rate** | $100\%$ | **100.0%** | `VerificationEngine` certificate check |
+| **Harness Plumbing Self-Check** | Harness Infrastructure | **10/10 scenarios verified** | Deterministic pipeline verification |
+| **Unassisted Baseline Defect Rate** | Baseline Defect Detection | **0.0%** (0/10 passed without fix) | Physical test failure confirmation |
+| **Median Pipeline Stage Latency** | Pipeline Execution | **0.773s** | Distributed trace timer |
+| **Failure-Injection Recovery Rate** | Recovery Architecture | **4/4 modes resolved** | Synthetic error regression suite |
+| **Security Threat Model Invariance** | Sandbox Containment | **8/8 threat vectors blocked** | Penetration test suite |
+| **Verification Authority Integrity** | Verification Guarantee | **Verified** | `VerificationEngine` certificate check |
 
 ---
 

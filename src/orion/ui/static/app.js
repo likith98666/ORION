@@ -5353,7 +5353,7 @@ Verification: VERIFIED_SUCCESS`,
     if (btnTopNotif) btnTopNotif.addEventListener('click', () => showToast('System Telemetry', 'All autonomous subsystems and policy invariants operational.'));
 
     const btnTopUser = document.getElementById('btnTopbarUser');
-    if (btnTopUser) btnTopUser.addEventListener('click', () => showToast('Operator Profile', 'Authenticated as Likith (Principal Autonomous SWE)'));
+    if (btnTopUser) btnTopUser.addEventListener('click', () => showToast('Operator Profile', 'Authenticated as Lead Operator'));
 
     // Landing Page, Docs & Legal Buttons (Zero Dead Buttons)
     const btnLandingLaunch = document.getElementById('btnLandingLaunchApp');

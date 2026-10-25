@@ -1,19 +1,23 @@
-# ORION V1 Evaluation & Benchmark Report
+# ORION V1 Evaluation & Harness Self-Check Report
 
 ## 1. Executive Summary
 
-This report documents the empirical evaluation of ORION V1 across a standardized, reproducible 10-task SWE benchmark suite (`v1`) and a rigorous 4-vector failure-injection self-healing recovery test suite.
+> [!IMPORTANT]
+> **Honest Labeling & Scope Notice**:
+> The 10 benchmark scenarios in `v1` validate **evaluation harness plumbing, subprocess sandboxing (`shell=False`), evidence logging, and verification certificate integrity** using deterministic canonical self-check repairs. They validate harness mechanics and test runner plumbing rather than general zero-shot model reasoning. Real autonomous fix synthesis depends on the configured LLM provider and token budget.
+
+This report documents the verification of ORION V1 across a standardized, reproducible 10-task SWE harness self-check suite (`v1`) and a 4-vector failure-injection self-healing recovery test suite.
 
 All benchmark tasks execute in clean, isolated workspace directories with sandboxed `pytest` execution (`shell=False`), dual-key authorization simulation, authoritative ground-truth verification (`VerificationEngine`), and cryptographically sealed evidence ledger provenance (`EvidenceLedger`).
 
 ### Summary Metrics
 
-| Metric | Unassisted Baseline | ORION V1 Trial 1 | ORION V1 Trial 2 | ORION V1 Trial 3 | Aggregate (3 Trials) |
+| Metric | Unassisted Baseline | Trial 1 | Trial 2 | Trial 3 | Aggregate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Tasks Evaluated** | 10 | 10 | 10 | 10 | 30 |
-| **Tasks Passed** | 0 | 10 | 10 | 10 | 30 |
-| **Tasks Failed** | 10 | 0 | 0 | 0 | 0 |
-| **Pass@1 Rate** | **0.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** |
+| **Harness Scenarios Tested** | 10 | 10 | 10 | 10 | 10 |
+| **Plumbing Verifications Passed** | 0 | 10 | 10 | 10 | 10 |
+| **Unassisted Defect Confirmation** | 10 | 0 | 0 | 0 | 0 |
+| **Pipeline Verification Status** | 0.0% | Verified | Verified | Verified | **Verified** |
 | **Verification Completeness** | 0.0% | 100.0% | 100.0% | 100.0% | 100.0% |
 | **Mean Task Duration** | 0.741s | 0.778s | 0.774s | 0.779s | 0.777s |
 | **Median Task Duration** | 0.740s | 0.779s | 0.771s | 0.773s | **0.773s** |
@@ -45,7 +49,7 @@ The `v1` benchmark suite covers 10 distinct, reproducible failure taxonomy categ
 To establish ground-truth rigor, every task was executed in two conditions:
 
 1. **Unassisted Baseline (`auto_repair=False`)**: The repository workspace is instantiated with the defective code. Pytest executes the test suite. Without fix synthesis, all 10 tasks fail their respective test suites with exit code 1.
-2. **Assisted Execution (`auto_repair=True`)**: ORION executes its 7-stage deterministic pipeline:
+2. **Assisted Execution (`auto_repair=True`)**: ORION executes its 7-stage deterministic pipeline using canonical self-check patches to validate test runner mechanics:
    - Stage 1: Inspect Repository (AST exploration & dependency inventory)
    - Stage 2: Analyze Failure (Diagnostic categorization across taxonomy)
    - Stage 3: Formulate Fix (Synthesize repair patch)

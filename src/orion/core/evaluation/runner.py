@@ -144,10 +144,10 @@ class BenchmarkRunner:
             )
             coordinator.complete_stage(SWETaskStage.FORMULATE_FIX)
 
-            # Stage 4: Implement Change (apply canonical fix if auto_repair is True)
+            # Stage 4: Implement Change (apply canonical self-check fix if auto_repair is True)
             coordinator.advance_stage(SWETaskStage.IMPLEMENT_CHANGE)
             if auto_repair:
-                self._apply_benchmark_repair(task, workspace_dir)
+                self._apply_harness_self_check_repair(task, workspace_dir)
                 files_changed = len(task.target_files) if task.target_files else 1
 
             for tgt in task.target_files or ("src/patch.py",):
@@ -374,8 +374,12 @@ class BenchmarkRunner:
             orion_version=orion_version,
         )
 
-    def _apply_benchmark_repair(self, task: BenchmarkTask, ws_dir: Path) -> None:
-        """Apply the canonical repair transformation for known benchmark tasks."""
+    def _apply_harness_self_check_repair(self, task: BenchmarkTask, ws_dir: Path) -> None:
+        """Apply deterministic canonical repair transformation for harness plumbing self-check.
+
+        Note: This is a test harness self-check validating runner plumbing, subprocess execution,
+        and verification reporting mechanisms—NOT autonomous model reasoning capability.
+        """
         from orion.core.benchmarks.tasks import BENCHMARK_REPAIRS
 
         if task.task_id in BENCHMARK_REPAIRS:
@@ -463,3 +467,7 @@ class BenchmarkRunner:
                 "    return target\n",
                 encoding="utf-8",
             )
+
+    def _apply_benchmark_repair(self, task: BenchmarkTask, ws_dir: Path) -> None:
+        """Backward-compatible alias for _apply_harness_self_check_repair."""
+        self._apply_harness_self_check_repair(task, ws_dir)
