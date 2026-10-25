@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from orion.eval.__main__ import parse_args
+import pytest
+
+from orion.eval.__main__ import main, parse_args
 from orion.eval.models import (
     ConfigSummary,
     EvalSuiteReport,
@@ -150,22 +152,19 @@ class TestEvalRunner:
             shutil.rmtree(ws_dir, ignore_errors=True)
 
     def test_runner_mock_environment(self, tmp_path: Path) -> None:
-        """When provider is mock, runner executes and honestly records model_unavailable."""
+        """When provider is mock, run_suite raises RuntimeError refusing to write fake data."""
         tasks = get_evaluation_tasks()[:1]
         runner = EvalRunner(output_dir=tmp_path)
 
-        report = runner.run_suite(
-            tasks=tasks,
-            trials_per_task=1,
-            configs=["model_single_shot"],
-        )
+        with pytest.raises(RuntimeError, match="INVALID RUN: no model configured"):
+            runner.run_suite(
+                tasks=tasks,
+                trials_per_task=1,
+                configs=["model_single_shot"],
+            )
 
-        assert report.task_count == 1
-        summary = report.configs["model_single_shot"]
-        assert summary.passed_trials == 0
-        assert summary.failure_counts.get("model_unavailable") == 1
-        assert (tmp_path / "raw_trials.jsonl").exists()
-        assert (tmp_path / "results.json").exists()
+        assert not (tmp_path / "raw_trials.jsonl").exists()
+        assert not (tmp_path / "results.json").exists()
 
     def test_classify_failure_cause(self) -> None:
         assert (
@@ -322,3 +321,41 @@ class TestEvalCli:
         assert args.limit == 5
         assert args.category == "logic_bug"
         assert args.no_docs is True
+
+
+class TestEvalInvalidRun:
+    """Validates that unconfigured or unreachable models stop before trials."""
+
+    def test_cli_stops_when_model_unset(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Path,
+    ) -> None:
+        monkeypatch.delenv("ORION_MODEL_PROVIDER", raising=False)
+        monkeypatch.delenv("ORION_MODEL_BASE_URL", raising=False)
+        monkeypatch.delenv("ORION_MODEL_NAME", raising=False)
+        out_dir = tmp_path / "eval_out"
+
+        code = main(["--output-dir", str(out_dir)])
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "INVALID RUN: no model configured" in captured.out
+        assert not out_dir.exists()
+
+    def test_cli_stops_when_endpoint_unreachable(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Path,
+    ) -> None:
+        monkeypatch.setenv("ORION_MODEL_PROVIDER", "openai_compatible")
+        monkeypatch.setenv("ORION_MODEL_BASE_URL", "http://127.0.0.1:59999/v1")
+        monkeypatch.setenv("ORION_MODEL_NAME", "llama3")
+        out_dir = tmp_path / "eval_out"
+
+        code = main(["--output-dir", str(out_dir)])
+        assert code == 1
+        captured = capsys.readouterr()
+        assert "INVALID RUN: no model configured" in captured.out
+        assert not out_dir.exists()

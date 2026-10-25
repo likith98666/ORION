@@ -17,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -152,6 +154,51 @@ class EvalRunner:
             return "wrong_file"
         return "bad_fix"
 
+    @staticmethod
+    def validate_model_configured() -> tuple[bool, str]:
+        """Validates that a real model provider is configured and reachable.
+
+        Returns:
+            (is_valid, reason)
+        """
+        provider_name = os.environ.get("ORION_MODEL_PROVIDER", "").strip().lower()
+        if not provider_name or provider_name == "mock":
+            return False, "ORION_MODEL_PROVIDER is unset or 'mock'"
+
+        base_url = os.environ.get("ORION_MODEL_BASE_URL", "").strip()
+        if not base_url:
+            return False, "ORION_MODEL_BASE_URL is unset"
+
+        model_name = os.environ.get("ORION_MODEL_NAME", "").strip()
+        if not model_name:
+            return False, "ORION_MODEL_NAME is unset"
+
+        # Check reachability via GET <base_url>/models
+        try:
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}/models",
+                headers={"User-Agent": "orion-eval-probe"},
+            )
+            api_key = os.environ.get("ORION_MODEL_API_KEY", "").strip()
+            if api_key:
+                req.add_header("Authorization", f"Bearer {api_key}")
+
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                if resp.status not in (200, 204):
+                    return False, f"endpoint returned HTTP {resp.status}"
+                data = json.loads(resp.read().decode("utf-8"))
+                models_list: list[str] = []
+                if isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    models_list = [m.get("id", "") for m in data["data"] if isinstance(m, dict)]
+                elif isinstance(data, list):
+                    models_list = [m.get("id", "") if isinstance(m, dict) else str(m) for m in data]
+                if models_list and model_name not in models_list:
+                    return False, f"model '{model_name}' not listed in {base_url}/models"
+        except Exception as exc:
+            return False, f"endpoint {base_url} is unreachable: {exc}"
+
+        return True, "ok"
+
     def run_suite(
         self,
         tasks: Sequence[EvalTask] | None = None,
@@ -163,6 +210,9 @@ class EvalRunner:
         ),
         on_trial_complete: Callable[[EvalTrialResult], None] | None = None,
     ) -> EvalSuiteReport:
+        if self._runtime is None or self._model_config is None:
+            raise RuntimeError("INVALID RUN: no model configured.")
+
         active_tasks = list(tasks) if tasks is not None else list(get_evaluation_tasks())
         all_results: list[EvalTrialResult] = []
 

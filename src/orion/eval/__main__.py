@@ -72,6 +72,12 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
+    # 1. Pre-flight model reachability check
+    is_valid, reason = EvalRunner.validate_model_configured()
+    if not is_valid:
+        print(f"INVALID RUN: no model configured ({reason})")
+        return 1
+
     all_tasks = list(get_evaluation_tasks())
 
     if args.category:

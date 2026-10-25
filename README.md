@@ -347,8 +347,8 @@ python -m pytest tests/e2e/test_smoke_controls.py -v
 
 ORION v2.0 includes a comprehensive empirical evaluation suite across **32 unseen tasks** in dynamically generated throwaway repositories spanning 7 defect categories (`logic_bug`, `wrong_exception`, `missing_validation`, `type_error`, `off_by_one`, `edge_case`, `small_feature`).
 
-- **Full Results Document**: [docs/RESULTS.md](file:///c:/Users/LIKITH/ORION/docs/RESULTS.md)
-- **Raw Evaluation Data**: `eval_results/results.json` and `eval_results/raw_trials.jsonl`
+- **Full Results Document**: [docs/RESULTS.md](docs/RESULTS.md)
+- **Status**: Results pending: no real model run yet (unconfigured endpoint)
 - **Reproduce with configured LLM**: `python -m orion.eval`
 
 ---
