@@ -1879,6 +1879,9 @@ class MissionAPIService:
                     record.pending_approval = pkg
 
                     if not auto_approve:
+                        # Clear event before transitioning state to prevent race conditions
+                        # with external signals
+                        record.approval_event.clear()
                         # Block here and await human approval
                         record.lifecycle_state = "AWAITING_APPROVAL"
                         record.status = "awaiting_approval"
@@ -1901,7 +1904,6 @@ class MissionAPIService:
                         )
                         self._save_mission(record)
 
-                        record.approval_event.clear()
                         timeout = record.approval_timeout_seconds
                         signaled = record.approval_event.wait(timeout=timeout)
 
