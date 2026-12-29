@@ -39,7 +39,10 @@ def _get_sanitized_environment() -> dict[str, str]:
         "PYTHONIOENCODING",
         "VIRTUAL_ENV",
     }
-    return {k: v for k, v in os.environ.items() if k.upper() in safe_keys}
+    env = {k: v for k, v in os.environ.items() if k.upper() in safe_keys}
+    # A patched file can share size and mtime second with the old one; never cache bytecode.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
 
 
 class ControlledExecutionAuthority:
