@@ -145,6 +145,26 @@ class PatchValidator:
 
         return parsed
 
+    def validate_model_patch(
+        self,
+        raw: str,
+        workspace: Workspace,
+        task_id: UUID | None = None,
+        execution_id: UUID | None = None,
+        provider_name: str | None = None,
+        model_name: str | None = None,
+    ) -> PatchProposal:
+        """Validate raw model text. Models invent file hashes, so theirs are discarded."""
+        data = self.parse_json_payload(raw)
+        operations = data.get("operations") if isinstance(data, dict) else None
+        if isinstance(operations, list):
+            for operation in operations:
+                if isinstance(operation, dict):
+                    operation.pop("expected_hash", None)
+        return self.validate_patch(
+            data, workspace, task_id, execution_id, provider_name, model_name
+        )
+
     def validate_patch(
         self,
         raw: dict[str, Any] | str,

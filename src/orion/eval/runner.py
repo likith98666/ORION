@@ -222,7 +222,25 @@ class EvalRunner:
         for task in active_tasks:
             for trial_idx in range(1, trials_per_task + 1):
                 for cfg_name in configs:
-                    res = self._run_single_trial(task, trial_idx, cfg_name)
+                    try:
+                        res = self._run_single_trial(task, trial_idx, cfg_name)
+                    except Exception as exc:  # one bad trial must not end the whole run
+                        res = EvalTrialResult(
+                            task_id=task.task_id,
+                            category=task.category,
+                            trial_index=trial_idx,
+                            config_name=cfg_name,
+                            status="failed",
+                            failure_cause="error",
+                            failure_evidence=sanitize_error_message(f"{type(exc).__name__}: {exc}"),
+                            model_calls=0,
+                            input_tokens=0,
+                            output_tokens=0,
+                            latency_ms=0.0,
+                            cost_usd=0.0,
+                            diff="",
+                            retries_used=0,
+                        )
                     all_results.append(res)
 
                     with open(self.raw_log_path, "a", encoding="utf-8") as f:
@@ -391,7 +409,7 @@ class EvalRunner:
 
         # Parse & Validate
         try:
-            patch = validator.validate_patch(
+            patch = validator.validate_model_patch(
                 raw=resp.text,
                 workspace=ws,
                 provider_name=self._model_config.provider_name,

@@ -12,6 +12,7 @@ FailureCause = Literal[
     "bad_fix",
     "timeout",
     "model_unavailable",
+    "error",
 ]
 
 EvalConfigName = Literal[

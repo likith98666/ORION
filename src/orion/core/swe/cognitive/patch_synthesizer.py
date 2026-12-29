@@ -33,8 +33,7 @@ PATCH_FORMAT_INSTRUCTIONS = """Respond strictly with a valid JSON object matchin
     {
       "operation_type": "create_file | modify_file | delete_file",
       "path": "workspace/relative/path.py",
-      "new_content": "complete updated file content",
-      "expected_hash": "sha256_hash_if_known (or omit)"
+      "new_content": "complete updated file content"
     }
   ],
   "rationale": "detailed technical explanation of exact code modifications",
@@ -261,7 +260,7 @@ class PatchSynthesizer:
                 ) from exc
 
             try:
-                return self._validator.validate_patch(
+                return self._validator.validate_model_patch(
                     raw=response.text,
                     workspace=self._workspace,
                     task_id=task_id,

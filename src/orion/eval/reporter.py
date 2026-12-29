@@ -45,7 +45,14 @@ class EvalReporter:
 
         lines.append("-" * 80)
         lines.append("FAILURE BREAKDOWN BY CAUSE:")
-        causes = ["wrong_file", "malformed_patch", "bad_fix", "timeout", "model_unavailable"]
+        causes = [
+            "wrong_file",
+            "malformed_patch",
+            "bad_fix",
+            "timeout",
+            "model_unavailable",
+            "error",
+        ]
         header = f"{'Configuration':<25} | " + " | ".join(f"{c:<14}" for c in causes)
         lines.append(header)
         lines.append("-" * len(header))
@@ -122,13 +129,20 @@ class EvalReporter:
                 "",
                 (
                     "| Configuration | Wrong File | Malformed Patch | "
-                    "Bad Fix (Tests Fail) | Timeout | Model Unavailable |"
+                    "Bad Fix (Tests Fail) | Timeout | Model Unavailable | Error |"
                 ),
-                "| :--- | :---: | :---: | :---: | :---: | :---: |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
 
-        causes = ["wrong_file", "malformed_patch", "bad_fix", "timeout", "model_unavailable"]
+        causes = [
+            "wrong_file",
+            "malformed_patch",
+            "bad_fix",
+            "timeout",
+            "model_unavailable",
+            "error",
+        ]
         for cfg_name, s in report.configs.items():
             counts = [str(s.failure_counts.get(c, 0)) for c in causes]
             md_lines.append(f"| `{cfg_name}` | " + " | ".join(counts) + " |")
