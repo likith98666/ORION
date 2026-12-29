@@ -27,6 +27,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from http import HTTPStatus
 from http.server import HTTPServer
@@ -178,6 +179,7 @@ def test_path_traversal_rejection(hardened_server):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path semantics")
 def test_protected_system_root_workspace_rejection():
     """Verify that validate_workspace_path rejects system roots and protected directories."""
     # Forbidden roots
