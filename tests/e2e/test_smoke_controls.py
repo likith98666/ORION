@@ -80,22 +80,46 @@ class CDPBrowserClient:
         self._sock.sendall(hdr + masked)
         return cmd_id
 
-    def _read_frame(self) -> dict[str, Any] | None:
-        hdr = self._sock.recv(2)
-        if len(hdr) < 2:
-            return None
-        length = hdr[1] & 0x7F
-        if length == 126:
-            length = struct.unpack("!H", self._sock.recv(2))[0]
-        elif length == 127:
-            length = struct.unpack("!Q", self._sock.recv(8))[0]
+    def _send_pong(self, payload: bytes = b"") -> None:
+        mask = os.urandom(4)
+        length = len(payload)
+        hdr = bytearray([0x8A, 0x80 | length])
+        hdr.extend(mask)
+        masked = bytearray(payload[i] ^ mask[i % 4] for i in range(length))
+        self._sock.sendall(hdr + masked)
 
-        data = bytearray()
-        while len(data) < length:
-            chunk = self._sock.recv(length - len(data))
+    def _recv_exact(self, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self._sock.recv(n - len(buf))
             if not chunk:
                 break
-            data.extend(chunk)
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _read_frame(self) -> dict[str, Any] | None:
+        hdr = self._recv_exact(2)
+        if len(hdr) < 2:
+            return None
+        opcode = hdr[0] & 0x0F
+        length = hdr[1] & 0x7F
+        if length == 126:
+            ext = self._recv_exact(2)
+            if len(ext) < 2:
+                return None
+            length = struct.unpack("!H", ext)[0]
+        elif length == 127:
+            ext = self._recv_exact(8)
+            if len(ext) < 8:
+                return None
+            length = struct.unpack("!Q", ext)[0]
+
+        data = self._recv_exact(length)
+        if opcode == 0x9:  # Ping
+            self._send_pong(data[:125])
+            return None
+        if opcode in (0x8, 0xA):  # Close or Pong
+            return None
 
         try:
             msg = json.loads(data.decode("utf-8"))
@@ -117,11 +141,14 @@ class CDPBrowserClient:
         except Exception:
             return None
 
-    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> Any:
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 10.0) -> Any:
         target_id = self._send_cmd(method, params)
         start = time.time()
         while time.time() - start < timeout:
-            msg = self._read_frame()
+            try:
+                msg = self._read_frame()
+            except TimeoutError:
+                continue
             if msg and msg.get("id") == target_id:
                 if "error" in msg:
                     raise RuntimeError(f"CDP error: {msg['error']}")
@@ -168,43 +195,119 @@ def browser_server():
     server.server_close()
 
 
-def _launch_headless_chrome(port: int = 9222) -> subprocess.Popen[Any]:
+def _find_free_port() -> int:
+    """Allocate an available ephemeral localhost TCP port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _terminate_chrome(proc: subprocess.Popen[Any]) -> None:
+    """Terminate Chrome and wait briefly for process exit to release profile locks."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _launch_headless_chrome(
+    port: int,
+    user_data_dir: Path,
+    timeout_seconds: float = 20.0,
+) -> subprocess.Popen[Any]:
     cmd = [
         CHROME_PATH,
         "--headless=new",
         f"--remote-debugging-port={port}",
+        f"--user-data-dir={user_data_dir}",
         "--no-first-run",
+        "--no-default-browser-check",
         "--disable-gpu",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-background-networking",
         "--window-size=1440,900",
         "about:blank",
     ]
-    proc = subprocess.Popen(cmd)
-    deadline = time.time() + 5.0
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + timeout_seconds
+    last_error = ""
     while time.time() < deadline:
+        exit_code = proc.poll()
+        if exit_code is not None:
+            stderr_text = ""
+            if proc.stderr is not None:
+                stderr_text = proc.stderr.read().decode("utf-8", "ignore").strip()
+            raise RuntimeError(
+                f"Headless Chrome exited early with code {exit_code} on port {port}: {stderr_text}"
+            )
         try:
-            with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=0.5) as resp:
+            with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1.0) as resp:
                 if resp.status == 200:
-                    break
+                    return proc
+        except Exception as exc:
+            last_error = str(exc)
+            time.sleep(0.15)
+
+    _terminate_chrome(proc)
+    stderr_text = ""
+    if proc.stderr is not None:
+        try:
+            stderr_text = proc.stderr.read().decode("utf-8", "ignore").strip()
         except Exception:
-            time.sleep(0.1)
-    return proc
+            pass
+    raise RuntimeError(
+        f"Headless Chrome DevTools port {port} not ready within {timeout_seconds}s "
+        f"(last error: {last_error}; stderr: {stderr_text})"
+    )
 
 
-def test_real_chrome_smoke_suite_all_controls(browser_server):
+def _open_cdp_page(port: int) -> str:
+    """Create a new CDP page target and return its WebSocket URL."""
+    req = Request(f"http://127.0.0.1:{port}/json/new", method="PUT")
+    with urlopen(req, timeout=5.0) as r:
+        page_info = json.loads(r.read().decode("utf-8"))
+    return str(page_info["webSocketDebuggerUrl"])
+
+
+def _wait_for_title(
+    client: CDPBrowserClient,
+    expected_substring: str,
+    timeout: float = 10.0,
+) -> str:
+    """Poll document.title until it contains expected_substring or timeout expires."""
+    deadline = time.time() + timeout
+    last_title = ""
+    while time.time() < deadline:
+        val = client.eval_js("document.title")
+        if isinstance(val, str):
+            last_title = val
+            if expected_substring in val:
+                return val
+        time.sleep(0.2)
+    return last_title
+
+
+def test_real_chrome_smoke_suite_all_controls(browser_server, tmp_path: Path):
     """Smoke test: Clicks every control on every view and verifies zero console errors."""
     if not Path(CHROME_PATH).exists():
         pytest.skip(f"Chrome executable not found at {CHROME_PATH}")
 
     base_url, _ = browser_server
-    chrome_port = 9224
-    proc = _launch_headless_chrome(chrome_port)
+    chrome_port = _find_free_port()
+    profile_dir = tmp_path / "chrome_smoke_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    proc = _launch_headless_chrome(chrome_port, profile_dir)
 
     try:
-        # Create page
-        req = Request(f"http://127.0.0.1:{chrome_port}/json/new", method="PUT")
-        with urlopen(req) as r:
-            page_info = json.loads(r.read().decode("utf-8"))
-        ws_url = page_info["webSocketDebuggerUrl"]
+        ws_url = _open_cdp_page(chrome_port)
 
         client = CDPBrowserClient(ws_url)
         try:
@@ -215,10 +318,9 @@ def test_real_chrome_smoke_suite_all_controls(browser_server):
 
             # Navigate to Orion UI
             client.call("Page.navigate", {"url": base_url})
-            time.sleep(1.5)
 
             # Check title
-            title = client.eval_js("document.title")
+            title = _wait_for_title(client, "ORION", timeout=10.0)
             assert "ORION" in title
 
             # Controls table records
@@ -359,7 +461,7 @@ def test_real_chrome_smoke_suite_all_controls(browser_server):
         finally:
             client.close()
     finally:
-        proc.terminate()
+        _terminate_chrome(proc)
 
 
 def test_real_chrome_full_user_journey_and_failure_recovery(browser_server, tmp_path: Path):
@@ -386,14 +488,13 @@ def test_real_chrome_full_user_journey_and_failure_recovery(browser_server, tmp_
         encoding="utf-8",
     )
 
-    chrome_port = 9225
-    proc = _launch_headless_chrome(chrome_port)
+    chrome_port = _find_free_port()
+    profile_dir = tmp_path / "chrome_journey_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    proc = _launch_headless_chrome(chrome_port, profile_dir)
 
     try:
-        req = Request(f"http://127.0.0.1:{chrome_port}/json/new", method="PUT")
-        with urlopen(req) as r:
-            page_info = json.loads(r.read().decode("utf-8"))
-        ws_url = page_info["webSocketDebuggerUrl"]
+        ws_url = _open_cdp_page(chrome_port)
 
         client = CDPBrowserClient(ws_url)
         try:
@@ -401,7 +502,7 @@ def test_real_chrome_full_user_journey_and_failure_recovery(browser_server, tmp_
             client.call("Runtime.enable")
             client.call("Network.enable")
             client.call("Page.navigate", {"url": base_url})
-            time.sleep(1.5)
+            _wait_for_title(client, "ORION", timeout=10.0)
 
             # 1. Create Mission via UI form
             res_submit = client.eval_js(
@@ -499,10 +600,16 @@ def test_real_chrome_full_user_journey_and_failure_recovery(browser_server, tmp_
             time.sleep(1.0)
 
             # Verify mission status via API honestly reflects failure / termination
-            with urlopen(f"{base_url}/api/v1/missions/{bad_id}") as resp:
-                detail = json.loads(resp.read().decode())
-                assert detail["status"] in ("failed", "terminated", "error")
-                print(f"[Deliberate Failure Journey] Honest failure verdict: {detail['status']}")
+            detail: dict[str, Any] = {}
+            poll_deadline = time.time() + 10.0
+            while time.time() < poll_deadline:
+                with urlopen(f"{base_url}/api/v1/missions/{bad_id}") as resp:
+                    detail = json.loads(resp.read().decode())
+                    if detail.get("status") in ("failed", "terminated", "error"):
+                        break
+                time.sleep(0.25)
+            assert detail.get("status") in ("failed", "terminated", "error")
+            print(f"[Deliberate Failure Journey] Honest failure verdict: {detail['status']}")
 
             # Verify UI renders honest state without errors
             assert len(client.console_errors) == 0
@@ -510,4 +617,4 @@ def test_real_chrome_full_user_journey_and_failure_recovery(browser_server, tmp_
         finally:
             client.close()
     finally:
-        proc.terminate()
+        _terminate_chrome(proc)
