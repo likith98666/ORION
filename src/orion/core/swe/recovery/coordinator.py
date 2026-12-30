@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -113,6 +113,18 @@ class SWERecoveryCoordinator:
     def attempts(self) -> tuple[RecoveryAttempt, ...]:
         return tuple(self._attempts)
 
+    def _record_attempt(
+        self,
+        attempt: RecoveryAttempt,
+        on_attempt: Callable[[RecoveryAttempt, int], None] | None = None,
+    ) -> None:
+        self._attempts.append(attempt)
+        if on_attempt is not None:
+            try:
+                on_attempt(attempt, len(self._attempts))
+            except Exception:
+                pass
+
     def recover(
         self,
         failure: Failure | Exception | str,
@@ -127,11 +139,12 @@ class SWERecoveryCoordinator:
         candidate_strategy: RecoveryStrategy | str | None = None,
         available_models: Sequence[str] = (),
         timeout_seconds: int = 60,
+        on_attempt: Callable[[RecoveryAttempt, int], None] | None = None,
     ) -> RecoveryAuditReport:
         """Execute bounded self-healing recovery loop until success or termination."""
         effective_execution_id = execution_id or uuid4()
         effective_task_id = task_id or uuid4()
-        mission_id = uuid4()
+        mission_id = effective_execution_id
         active_patch = current_patch
         active_recovery_point = current_recovery_point
         reqs = expected_requirements or ["passed"]
@@ -212,7 +225,7 @@ class SWERecoveryCoordinator:
                     outcome="Terminated due to policy violation.",
                     error=str(exc),
                 )
-                self._attempts.append(attempt_record)
+                self._record_attempt(attempt_record, on_attempt)
                 break
 
             # Reset candidate_strategy after first iteration so loop continues deterministically
@@ -256,7 +269,7 @@ class SWERecoveryCoordinator:
                     error=plan.rationale,
                     outcome="Terminated by recovery policy or budget exhaustion",
                 )
-                self._attempts.append(attempt_record)
+                self._record_attempt(attempt_record, on_attempt)
                 break
 
             # 4. Approval Gating
@@ -299,7 +312,7 @@ class SWERecoveryCoordinator:
                         error="Approval was denied by operator",
                         outcome="Terminated due to lack of authorization",
                     )
-                    self._attempts.append(attempt_record)
+                    self._record_attempt(attempt_record, on_attempt)
                     break
                 elif stored_req is not None and stored_req.status == ApprovalStatus.PENDING:
                     self._approval_service.approve(
@@ -483,18 +496,40 @@ class SWERecoveryCoordinator:
                             model_runtime=self._cognitive_service.model_runtime,
                             model_config=new_config,
                             workspace=self._workspace,
+                            tracer=getattr(self._cognitive_service, "_tracer", None),
+                            on_model_call=getattr(self._cognitive_service, "_on_model_call", None),
                         )
 
-                    # Formulate and synthesize new patch
+                    # Formulate and synthesize new patch with failure feedback
+                    attempt_history_summary = ""
+                    if self._attempts:
+                        attempt_history_summary = "\nPrevious recovery attempts:\n" + "\n".join(
+                            f"- Attempt {i + 1} ({att.strategy.value}): {att.outcome}"
+                            for i, att in enumerate(self._attempts)
+                        )
+
+                    test_err = ""
+                    if hasattr(active_failure, "stderr") and active_failure.stderr:
+                        test_err = active_failure.stderr
+                    if hasattr(active_failure, "stdout") and active_failure.stdout:
+                        test_err = f"{test_err}\n{active_failure.stdout}".strip()
+                    if not test_err:
+                        test_err = str(active_failure)
+
+                    recovery_diagnosis = (
+                        f"Recovery from {classification.category.value}: "
+                        f"{classification.message}\n"
+                        f"Active failure details:\n{test_err}"
+                        f"{attempt_history_summary}"
+                    )
+
                     fix_proposal = self._cognitive_service.formulate_fix(
                         task_objective="Bounded self-healing recovery repair",
-                        diagnosis=(
-                            f"Recovery from {classification.category.value}: "
-                            f"{classification.message}"
-                        ),
+                        diagnosis=recovery_diagnosis,
                         task_id=effective_task_id,
                         execution_id=effective_execution_id,
                         fallback_on_error=True,
+                        test_output=test_err,
                     )
                     new_patch = self._cognitive_service.synthesize_patch(
                         fix_proposal=fix_proposal,
@@ -647,7 +682,7 @@ class SWERecoveryCoordinator:
                 error=execution_error,
                 outcome=lifecycle.current_state.value,
             )
-            self._attempts.append(attempt_record)
+            self._record_attempt(attempt_record, on_attempt)
             parent_attempt_id = attempt_id
 
             # Success termination
@@ -754,6 +789,7 @@ class SWERecoveryCoordinator:
         claimed_strategy: Any = None,
         budget: RecoveryBudget | None = None,
         policy: RecoveryPolicy | None = None,
+        on_attempt: Callable[[RecoveryAttempt, int], None] | None = None,
     ) -> RecoveryAuditReport:
         """Execute bounded self-healing recovery loop and return complete audit report."""
         if budget is not None:
@@ -783,4 +819,5 @@ class SWERecoveryCoordinator:
             agent=agent,
             claimed_diagnosis=diag,
             candidate_strategy=claimed_strategy,
+            on_attempt=on_attempt,
         )

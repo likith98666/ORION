@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ORION // Mission Command Center // Certified AI Software Engineer</title>
   <meta name="description" content="ORION // Mission Command Center & Certified Autonomous AI Software Engineering Console. Deterministic multi-agent coordination with authoritative verification.">
-  <meta name="author" content="Likith">
+  <meta name="author" content="ORION Team">
   <meta name="theme-color" content="#05060A">
   <meta name="robots" content="index, follow">
 
@@ -95,9 +95,9 @@
       <div class="topbar-vsep"></div>
 
       <!-- User Profile -->
-      <div class="topbar-user-profile" id="btnTopbarUser" title="Likith Profile">
-        <div class="user-avatar">L</div>
-        <span class="user-name">Likith</span>
+      <div class="topbar-user-profile" id="btnTopbarUser" title="Operator Profile">
+        <div class="user-avatar">OP</div>
+        <span class="user-name">Operator</span>
         <svg class="chevron-down" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
@@ -251,18 +251,18 @@
                   <div class="hero-orbital-telemetry">
                     <span class="telemetry-pill">
                       <span class="telemetry-dot"></span>
-                      <span class="telemetry-label">ORBIT</span>
-                      <span class="telemetry-val">LEO 418 KM</span>
+                      <span class="telemetry-label">ENGINE</span>
+                      <span class="telemetry-val" id="heroEngineStatus">ONLINE</span>
                     </span>
                     <span class="telemetry-sep">/</span>
                     <span class="telemetry-pill">
-                      <span class="telemetry-label">HORIZON</span>
-                      <span class="telemetry-val">TERMINATOR TRACKING</span>
+                      <span class="telemetry-label">ACTIVE</span>
+                      <span class="telemetry-val" id="heroActiveMissions">0 MISSIONS</span>
                     </span>
                     <span class="telemetry-sep">/</span>
                     <span class="telemetry-pill">
-                      <span class="telemetry-label">TELEMETRY</span>
-                      <span class="telemetry-val text-success">NOMINAL</span>
+                      <span class="telemetry-label">SYSTEM</span>
+                      <span class="telemetry-val text-success" id="heroSystemReadiness">OPERATIONAL</span>
                     </span>
                   </div>
                   <div class="hero-actions">

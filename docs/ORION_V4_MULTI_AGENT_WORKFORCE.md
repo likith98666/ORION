@@ -8,6 +8,9 @@ ORION V4 evolves the execution model from a monolithic cognitive reasoning loop 
 
 ## 1. Architectural Components
 
+> [!NOTE]
+> **Roles vs External Agents**: In ORION, Diagnostics, Verification, and Recovery operate as authoritative **roles and pipeline authorities** within the deterministic workflow graph, rather than unconstrained background processes. Diagnostics localizes failures into the formal 6-category taxonomy; `VerificationEngine` acts as the sole ground-truth acceptance oracle; and `SWERecoveryCoordinator` enforces bounded rollback budgets.
+
 ### 1.1 Canonical Workforce Roles & Permissions (`orion.core.agents.workforce.contracts`)
 * **`ARCHITECT`**: High-level design decomposition and modular scoping (`READ_ONLY`). Allowed tools: `list_files`, `read_file`, `search_files`.
 * **`INVESTIGATOR`**: Root cause analysis and fault localization (`READ_ONLY`). Allowed tools: `list_files`, `read_file`, `search_files`, `diff`.

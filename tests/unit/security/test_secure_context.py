@@ -15,6 +15,7 @@ Verifies the 10 mandatory Phase 2 security specifications:
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -191,6 +192,9 @@ def test_path_provenance_relativizes_host_paths() -> None:
     assert not rel_b.startswith("C:")
     assert "src/orion/main.py" in rel_b
     assert "\\" not in rel_b
+
+    if sys.platform != "win32":
+        return  # Case C feeds Windows paths, which only Windows can split
 
     # Case C: ContextAssembler normalizes supplied paths
     assembler = ContextAssembler()

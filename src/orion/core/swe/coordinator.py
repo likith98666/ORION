@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -154,6 +154,11 @@ class SWEWorkflowCoordinator:
         self._last_test_selection: TestSelectionResult | None = None
 
     @property
+    def cognitive_service(self) -> SWECognitiveService | None:
+        """Return the bound cognitive service if configured."""
+        return self._cognitive_service
+
+    @property
     def workspace(self) -> Workspace:
         """Return the bound workspace."""
         return self._workspace
@@ -182,11 +187,6 @@ class SWEWorkflowCoordinator:
     def formulated_plan(self) -> ProposedFixPlan | None:
         """Return the formulated plan if created."""
         return self._formulated_plan
-
-    @property
-    def cognitive_service(self) -> SWECognitiveService | None:
-        """Return the bound cognitive service if configured."""
-        return self._cognitive_service
 
     @property
     def last_failure_analysis(self) -> FailureAnalysisProposal | None:
@@ -532,7 +532,7 @@ class SWEWorkflowCoordinator:
         if self._current_stage != SWETaskStage.ANALYZE_FAILURE:
             raise WorkflowSequenceError(f"Cannot analyze failure during stage '{stage_val}'.")
 
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         effective_output = test_output if test_output is not None else self._last_test_output
         tg = getattr(self, "_task_graph", None)
         plan_obj = getattr(tg, "plan", None)
@@ -592,6 +592,109 @@ class SWEWorkflowCoordinator:
 
         return proposal
 
+    def _gather_fix_formulation_context(
+        self,
+        objective: str,
+        diagnosis: FailureAnalysisProposal | str | None,
+        provided_files: Sequence[tuple[str | Path, str] | str | Path] = (),
+    ) -> tuple[list[tuple[str, str]], str, list[str]]:
+        """Extract failing test output, repo index, and candidate target files from evidence."""
+        # 1. Failing test output
+        test_output = self._last_test_output or ""
+        if not test_output:
+            for item in reversed(self._ledger.get_items()):
+                if item.category == EvidenceCategory.TEST_RESULT:
+                    test_output = item.content
+                    break
+
+        # 2. Build repo index
+        repo_index: list[str] = []
+        try:
+            for p in self._workspace.repository_root.rglob("*"):
+                if p.is_file():
+                    rel = str(p.relative_to(self._workspace.repository_root)).replace("\\", "/")
+                    if any(
+                        part
+                        in (
+                            ".git",
+                            "__pycache__",
+                            ".pytest_cache",
+                            ".ruff_cache",
+                            ".mypy_cache",
+                            ".venv",
+                        )
+                        for part in rel.split("/")
+                    ):
+                        continue
+                    repo_index.append(rel)
+        except Exception:
+            pass
+
+        # 3. Assemble repository files with contents
+        if provided_files:
+            eff_files: list[tuple[str, str]] = []
+            for p_file in provided_files:
+                if isinstance(p_file, tuple) and len(p_file) >= 2:
+                    eff_files.append((str(p_file[0]), str(p_file[1])))
+                elif isinstance(p_file, (str, Path)):
+                    try:
+                        resolved = self._workspace.resolve_path(str(p_file))
+                        if resolved.is_file():
+                            eff_files.append(
+                                (
+                                    str(p_file),
+                                    resolved.read_text(encoding="utf-8", errors="replace")[:20000],
+                                )
+                            )
+                    except Exception:
+                        continue
+            return eff_files, test_output, repo_index
+
+        candidate_paths: list[str] = []
+        if isinstance(diagnosis, FailureAnalysisProposal):
+            for rf in diagnosis.relevant_files:
+                candidate_paths.append(str(rf))
+
+        import re
+
+        candidate_paths.extend(re.findall(r"[\w./\\]+\.py", objective))
+        candidate_paths.extend(re.findall(r"[\w./\\]+\.py", test_output))
+
+        seen = set()
+        resolved_files: list[tuple[str, str]] = []
+        for raw_cand in candidate_paths:
+            cand = raw_cand.strip().replace("\\", "/").lstrip("./")
+            if not cand or cand in seen:
+                continue
+            seen.add(cand)
+            try:
+                if self._workspace.is_path_allowed(cand):
+                    resolved = self._workspace.resolve_path(cand)
+                    if resolved.is_file():
+                        content = resolved.read_text(encoding="utf-8", errors="replace")[:20000]
+                        resolved_files.append((cand, content))
+            except Exception:
+                continue
+
+        if not resolved_files:
+            for rf in repo_index:
+                parts = rf.split("/")
+                is_test = any(p in ("tests", "test") for p in parts) or parts[-1].startswith(
+                    "test_"
+                )
+                if rf.endswith(".py") and not is_test:
+                    try:
+                        resolved = self._workspace.resolve_path(rf)
+                        if resolved.is_file():
+                            content = resolved.read_text(encoding="utf-8", errors="replace")[:20000]
+                            resolved_files.append((rf, content))
+                            if len(resolved_files) >= 5:
+                                break
+                    except Exception:
+                        continue
+
+        return resolved_files, test_output, repo_index
+
     def formulate_fix(
         self,
         agent: Agent,
@@ -605,7 +708,7 @@ class SWEWorkflowCoordinator:
         if self._current_stage != SWETaskStage.FORMULATE_FIX:
             raise WorkflowSequenceError(f"Cannot formulate fix during stage '{stage_val}'.")
 
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         effective_diagnosis = (
             diagnosis
             if diagnosis is not None
@@ -616,6 +719,12 @@ class SWEWorkflowCoordinator:
         obj_val = getattr(tg, "objective", None) or getattr(plan_obj, "objective", None)
         objective = str(obj_val) if obj_val else "Autonomous software engineering mission"
 
+        gathered_files, test_output, repo_index = self._gather_fix_formulation_context(
+            objective=objective,
+            diagnosis=effective_diagnosis,
+            provided_files=repository_files,
+        )
+
         if self._cognitive_service is not None:
             try:
                 proposal = self._cognitive_service.formulate_fix(
@@ -623,18 +732,16 @@ class SWEWorkflowCoordinator:
                     diagnosis=effective_diagnosis,
                     task_id=self._task_id,
                     execution_id=effective_execution_id,
-                    repository_files=repository_files,
+                    repository_files=gathered_files,
                     evidence_items=self._ledger.get_items(),
                     execution_identity=self._execution_identity,
                     fallback_on_error=fallback_on_error,
+                    test_output=test_output,
+                    repo_index=repo_index,
                 )
             except Exception as exc:
                 if fallback_on_error:
-                    default_file = (
-                        str(repository_files[0][0])
-                        if (repository_files and isinstance(repository_files[0], tuple))
-                        else (str(repository_files[0]) if repository_files else "src/main.py")
-                    )
+                    default_file = gathered_files[0][0] if gathered_files else None
                     proposal = SWECognitiveService.create_fallback_fix(
                         task_id=self._task_id,
                         execution_id=effective_execution_id,
@@ -648,11 +755,7 @@ class SWEWorkflowCoordinator:
                 raise CognitiveModelUnavailableError(
                     "Cognitive service is not configured on this coordinator."
                 )
-            default_file = (
-                str(repository_files[0][0])
-                if (repository_files and isinstance(repository_files[0], tuple))
-                else (str(repository_files[0]) if repository_files else "src/main.py")
-            )
+            default_file = gathered_files[0][0] if gathered_files else None
             proposal = SWECognitiveService.create_fallback_fix(
                 task_id=self._task_id,
                 execution_id=effective_execution_id,
@@ -697,7 +800,7 @@ class SWEWorkflowCoordinator:
         if self._current_stage not in (SWETaskStage.FORMULATE_FIX, SWETaskStage.IMPLEMENT_CHANGE):
             raise WorkflowSequenceError(f"Cannot synthesize patch during stage '{stage_val}'.")
 
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         target_fix = fix_proposal or self._last_fix_proposal
         if target_fix is None:
             raise WorkflowSequenceError("Cannot synthesize patch before a fix is formulated.")
@@ -981,9 +1084,10 @@ class SWEWorkflowCoordinator:
         claimed_category: FailureCategory | None = None,
         claimed_strategy: RecoveryStrategy | None = None,
         execution_id: UUID | None = None,
+        on_attempt: Callable[[Any, int], None] | None = None,
     ) -> RecoveryAuditReport:
         """Execute bounded self-healing recovery loop using SWERecoveryCoordinator."""
-        effective_execution_id = execution_id or uuid4()
+        effective_execution_id = execution_id or self._mission_id or uuid4()
         outcome_vr = (
             self._last_phase5_outcome.verification_result if self._last_phase5_outcome else None
         )
@@ -1015,6 +1119,7 @@ class SWEWorkflowCoordinator:
             claimed_strategy=claimed_strategy,
             budget=budget,
             policy=policy,
+            on_attempt=on_attempt,
         )
         self._last_recovery_report = report
         return report

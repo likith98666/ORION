@@ -17,6 +17,7 @@ class ModelConfig:
     api_key: str | None = None
     timeout_seconds: float = 30.0
     max_response_bytes: int = 1048576  # 1MB cap
+    max_retries: int = 3
 
     def __post_init__(self) -> None:
         if not self.provider_name.strip():
@@ -42,6 +43,11 @@ class ModelConfig:
                 "max_response_bytes must be greater than zero.",
             )
 
+        if self.max_retries < 0:
+            raise ValueError(
+                "max_retries must be non-negative.",
+            )
+
     def __repr__(self) -> str:
         masked_key = "[REDACTED]" if self.api_key else None
         return (
@@ -52,6 +58,7 @@ class ModelConfig:
             f"max_tokens={self.max_tokens}, "
             f"timeout_seconds={self.timeout_seconds}, "
             f"max_response_bytes={self.max_response_bytes}, "
+            f"max_retries={self.max_retries}, "
             f"api_key={masked_key!r})"
         )
 
@@ -64,11 +71,19 @@ class ModelConfig:
         base_url = e.get("ORION_MODEL_BASE_URL", "https://api.openai.com/v1").strip() or None
         api_key = e.get("ORION_MODEL_API_KEY", "").strip() or None
 
-        timeout_str = e.get("ORION_MODEL_TIMEOUT", "30.0").strip()
+        timeout_str = (
+            e.get("ORION_MODEL_TIMEOUT_SECONDS") or e.get("ORION_MODEL_TIMEOUT", "30.0")
+        ).strip()
         try:
             timeout_seconds = float(timeout_str)
         except ValueError:
             timeout_seconds = 30.0
+
+        max_retries_str = e.get("ORION_MODEL_MAX_RETRIES", "3").strip()
+        try:
+            max_retries = int(max_retries_str)
+        except ValueError:
+            max_retries = 3
 
         temp_str = e.get("ORION_MODEL_TEMPERATURE", "0.0").strip()
         try:
@@ -85,6 +100,7 @@ class ModelConfig:
             base_url=base_url,
             api_key=api_key,
             timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
             temperature=temperature,
             max_tokens=max_tokens,
         )

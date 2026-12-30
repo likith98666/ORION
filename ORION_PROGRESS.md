@@ -254,7 +254,7 @@ Created automated integration test suite in `tests/integration/test_recovery_fai
 ## PHASE 4: CINEMATIC PREMIUM FRONTEND
 
 ### 1. Visual Design & Theme System
-- **Deep Space Obsidian Palette**: Strict adherence to curated technical palette: `#080A0C` (obsidian void), `#111519` (graphite surface), `#171C20` (elevated charcoal), `#527E9C` (Earth blue atmosphere), `#B39A70` (antique bronze accents), `#EEECE5` (warm ivory primary text), `#293137` (subtle border structure).
+- **Deep Space Palette**: Strict adherence to curated technical palette: `#05060A` (deep void), `#10141D` (surface secondary), `#161B26` (elevated surface), `#7CC4FF` (ice blue accent), `#B39A70` (bronze accents), `#EEECE5` (warm ivory primary text), `#1D2633` (hairline border structure).
 - **Procedural Canvas Visuals**: Dual canvas starfields (`#heroSpaceCanvas` and `#landingSpaceCanvas`) rendering orbital limb curves, starry horizons, and mathematical reticle rings.
 - **Accessibility & Resource Conservation**: Canvas animations strictly honor `prefers-reduced-motion` media queries and pause execution when `document.hidden` is true.
 

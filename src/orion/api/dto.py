@@ -295,25 +295,72 @@ class EvidenceItemDTO:
 class TimelineEventDTO:
     """DTO representing a chronological event in the mission lifecycle."""
 
-    event_id: str
-    stage: str
-    title: str
-    detail: str
-    level: str
-    timestamp: str
+    event_id: str = ""
+    stage: str = ""
+    title: str = ""
+    detail: str = ""
+    level: str = "info"
+    timestamp: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    id: str = ""
+    type: str = ""
+    event: str = ""
+    mission_id: str = ""
+    task_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id and self.event_id:
+            object.__setattr__(self, "id", self.event_id)
+        elif not self.event_id and self.id:
+            object.__setattr__(self, "event_id", self.id)
+        if not self.type and not self.event:
+            ev_name = self.title.upper().replace(" ", "_") if self.title else "EVENT"
+            object.__setattr__(self, "type", ev_name)
+            object.__setattr__(self, "event", ev_name)
+        elif not self.type:
+            object.__setattr__(self, "type", self.event)
+        elif not self.event:
+            object.__setattr__(self, "event", self.type)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert DTO to dictionary."""
+        effective_id = self.id or self.event_id
+        effective_type = self.type or self.event
         return {
-            "event_id": self.event_id,
+            "id": effective_id,
+            "event_id": self.event_id or effective_id,
+            "type": effective_type,
+            "event": self.event or effective_type,
+            "mission_id": self.mission_id,
+            "task_id": self.task_id,
             "stage": self.stage,
             "title": self.title,
             "detail": self.detail,
             "level": self.level,
             "timestamp": self.timestamp,
             "metadata": self.metadata,
+            "data": self.metadata,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TimelineEventDTO:
+        """Create TimelineEventDTO from dictionary."""
+        effective_id = str(data.get("id") or data.get("event_id") or "")
+        effective_type = str(data.get("type") or data.get("event") or "")
+        return cls(
+            id=effective_id,
+            event_id=effective_id,
+            type=effective_type,
+            event=effective_type,
+            mission_id=str(data.get("mission_id", "")),
+            task_id=str(data.get("task_id", "")),
+            stage=str(data.get("stage", "")),
+            title=str(data.get("title", "")),
+            detail=str(data.get("detail", "")),
+            level=str(data.get("level", "info")),
+            timestamp=str(data.get("timestamp", "")),
+            metadata=dict(data.get("metadata", data.get("data", {}))),
+        )
 
 
 @dataclass(frozen=True)

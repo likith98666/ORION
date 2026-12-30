@@ -59,6 +59,7 @@ def execute_validation_command(
 
     bounded_timeout = max(1, min(timeout_seconds, MAX_VALIDATION_TIMEOUT))
     env = _get_sanitized_environment()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     try:
         proc = subprocess.run(

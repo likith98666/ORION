@@ -43,7 +43,11 @@ flowchart TD
 2. **UNDERSTANDING:** Intent analysis parses requirements and constraints into formal evaluation acceptance criteria.
 3. **PLANNING:** Deterministic workflow stages and directed acyclic graph (DAG) tasks are assembled.
 4. **REPOSITORY INTELLIGENCE:** AST static analysis parses repository topology, cross-file symbol call-graphs, and change blast radius.
-5. **MULTI-AGENT WORKFORCE:** Specialized agents (SWE Engineer, Diagnostic Specialist, Authoritative Verifier, Recovery Coordinator) are assigned based on capability policies.
+5. **MULTI-AGENT WORKFORCE ROLES:** Pipeline operations are partitioned across explicit architectural roles and authorities rather than uncoordinated background processes:
+   - **SWE Implementation Role**: Proposes AST-valid patches and minimal blast-radius diffs.
+   - **Diagnostics Role**: Pipeline diagnostic stage (`ANALYZE_FAILURE`) classifying test failures into the formal 6-category taxonomy.
+   - **Verification Authority**: Authoritative verification engine (`VerificationEngine`, `STAGE_VERIFY`) serving as the sole ground-truth acceptance judge; cognitive models have zero self-verifying authority.
+   - **Recovery Coordinator**: Governed self-healing authority (`SWERecoveryCoordinator`) managing rollback states, retry budgets, and adaptive repair strategies.
 6. **PATCH GENERATION:** Bounded, unified diffs are formulated against impacted target files only.
 7. **HUMAN OVERSIGHT:** Ambiguities prompt clarification requests; operators can pause, steer, or inspect diffs.
 8. **CONTROLLED EXECUTION:** Workspace containment enforces strict filesystem boundaries; escapes are physically impossible.

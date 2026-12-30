@@ -2,14 +2,14 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1%2C443%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
-[![Type Checking](https://img.shields.io/badge/mypy-strict%20%7C%20238%20files%20clean-blue.svg)]()
+[![Tests](https://img.shields.io/badge/tests-1%2C501%20passed%20%7C%201%20skipped%20%7C%200%20failed-emerald.svg)]()
+[![Type Checking](https://img.shields.io/badge/mypy-strict%20%7C%20244%20files%20clean-blue.svg)]()
 [![Code Quality](https://img.shields.io/badge/ruff-clean-green.svg)]()
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0%20third--party%20runtime-purple.svg)]()
 [![Security Invariants](https://img.shields.io/badge/security-20%2F20%20invariants%20verified-red.svg)]()
-[![Pass@1 Benchmark](https://img.shields.io/badge/Pass%401-100.0%25-success.svg)]()
+[![Harness Self-Check](https://img.shields.io/badge/harness%20self--check-10%2F10%20verified-success.svg)]()
 
-> **ORION** is an authoritative, secure, reproducible, production-grade **Autonomous Software Engineering Operating System**. It coordinates specialized technical agents to plan, formulate, execute, verify, and self-heal complex code modifications across real repositories with zero third-party runtime dependencies.
+> **ORION** is a policy-governed **Autonomous Software Engineering** platform. It coordinates specialized technical agents to plan, formulate, execute, verify, and self-heal code modifications across real repositories with zero third-party runtime dependencies.
 
 ---
 
@@ -95,7 +95,7 @@ The ORION Command Center provides a cinematic Void Black (`#05060A`) and Ice Blu
 
 ### 7. System Observatory & Benchmark Evaluation
 ![System Observatory](docs/images/showcase/observability.png)
-*Platform telemetry panel showing real-time service health, Pass@1 and recovery benchmark scales, security policy rule evaluations, and distributed trace waterfalls.* `[State: LIVE]`
+*Platform telemetry panel showing real-time service health, benchmark pass rates, recovery gauges, security policy rule evaluations, and distributed trace waterfalls.* `[State: LIVE]`
 
 ---
 
@@ -132,7 +132,7 @@ The ORION Console unifies 12 specialized engineering observatories:
 | **7** | **Recovery Observatory** | Self-healing failure classifier, pre-flight non-destructive simulator, recovery budget gauges (attempts, runtime, patches), and rollback audit trail. |
 | **8** | **Human Oversight (HITL)** | Real-time clarification queue, manual steering directive injector, pause/resume engine, operator feedback scoring, and immutable intervention audit log. |
 | **9** | **Policy & Security** | Authoritative security guardrails (`RULE-SEC-001` through `RULE-TOOL-001`), live decision audit stream, and interactive policy evaluator simulator. |
-| **10** | **Evaluation Lab** | Standardized 10-task benchmark suite, automated experiment runner, metric history (Pass@1, recovery rate, latency), and differential regression comparator. |
+| **10** | **Evaluation Lab** | Standardized 10-task harness self-check suite, automated experiment runner, metric history (pass rate, recovery rate, latency), and differential regression comparator. |
 | **11** | **Observability** | Distributed trace waterfall correlating Mission &rarr; Task &rarr; Agent &rarr; Tool/Model &rarr; Verification, latency quantiles ($P_{50}, P_{90}, P_{99}$), token costing, and bottleneck detection. |
 | **12** | **Evidence Ledger** | Forensic append-only ledger tracking Claimed hypotheses, Observed tool outputs, and Verified ground truth with cryptographic hashes and audit provenance. |
 
@@ -311,10 +311,10 @@ Open your browser to:
 ## 10. Running Tests & Quality Gates
 
 ```bash
-# Run full test suite (1,443 tests)
+# Run full test suite (1,500+ tests)
 python -m pytest -q
 
-# Run strict static typing check (238 source files)
+# Run strict static typing check (244 source files)
 mypy src
 
 # Run code linter
@@ -329,18 +329,31 @@ python -m pytest tests/e2e/test_smoke_controls.py -v
 
 ---
 
-## 11. Empirical Benchmarks & Evaluation
+## 11. Evaluation & Harness Self-Check
 
-All metrics are derived from the standardized 10-task SWE Benchmark suite (`tests/benchmarks/`):
+> [!NOTE]
+> **Honest Labeling Disclosure**: The 10-task benchmark suite validates **evaluation harness plumbing**, subprocess sandboxing (`shell=False`), and verification certificate generation using deterministic canonical scenarios. It does **not** claim autonomous model capability or zero-shot benchmark scores. Real model fix performance is governed by the configured LLM provider and token budget.
 
-| Evaluation Metric | Target | Measured Result | Verification Method |
+| Evaluation Metric | Scope | Measured Result | Verification Method |
 | :--- | :--- | :--- | :--- |
-| **Pass@1 Benchmark Accuracy** | $\ge 95.0\%$ | **100.0%** (30/30 across 3 trials) | Isolated subprocess execution |
-| **Unassisted Baseline Defect Rate** | $0.0\%$ | **0.0%** (0/10 passed without fix) | Physical failure confirmation |
-| **Median Task Resolution Latency** | $< 2.0\text{s}$ | **0.773s** | Distributed trace timer |
-| **Failure-Injection Recovery Rate** | $100\%$ | **4/4 modes resolved** | Synthetic error regression suite |
-| **Security Threat Model Invariance** | $100\%$ | **8/8 threat vectors blocked** | Penetration test suite |
-| **Verification Authority Rate** | $100\%$ | **100.0%** | `VerificationEngine` certificate check |
+| **Harness Plumbing Self-Check** | Harness Infrastructure | **10/10 scenarios verified** | Deterministic pipeline verification |
+| **Unassisted Baseline Defect Rate** | Baseline Defect Detection | **0.0%** (0/10 passed without fix) | Physical test failure confirmation |
+| **Median Pipeline Stage Latency** | Pipeline Execution | **0.773s** | Distributed trace timer |
+| **Failure-Injection Recovery Rate** | Recovery Architecture | **4/4 modes resolved** | Synthetic error regression suite |
+| **Security Threat Model Invariance** | Sandbox Containment | **8/8 threat vectors blocked** | Penetration test suite |
+| **Verification Authority Integrity** | Verification Guarantee | **Verified** | `VerificationEngine` certificate check |
+
+### Empirical Evaluation Suite (`python -m orion.eval`)
+
+ORION v2.0 includes a comprehensive empirical evaluation suite across **32 unseen tasks** in dynamically generated throwaway repositories spanning 7 defect categories (`logic_bug`, `wrong_exception`, `missing_validation`, `type_error`, `off_by_one`, `edge_case`, `small_feature`).
+
+- **Full Results Document**: [docs/RESULTS.md](docs/RESULTS.md)
+- **Measured Baseline (`qwen2.5-coder:7b` via Ollama, 32 tasks x 1 trial)**:
+  - `model_single_shot`: `29/32` (`90.62%`, avg `10.5s`)
+  - `orion_no_recovery`: `28/32` (`87.50%`, avg `38.8s`)
+  - `orion_with_recovery`: `29/32` (`90.62%`, avg `35.0s`)
+- **Honest Assessment**: Single-trial results on single-file defects do not yet establish that ORION outperforms single-shot prompting; multi-trial runs and multi-file benchmarks are planned next.
+- **Reproduce with configured LLM**: `python -m orion.eval`
 
 ---
 
@@ -359,7 +372,7 @@ All metrics are derived from the standardized 10-task SWE Benchmark suite (`test
 | `/api/tasks/{id}/verification`| `GET` | Retrieve authoritative verification certificates. |
 | `/api/tasks/{id}/recovery` | `GET` | Inspect self-healing failure classification and rollback logs. |
 | `/api/v1/health` | `GET` | Real-time system health, uptime, and active mission count. |
-| `/api/v1/evaluation/runs` | `GET` | Benchmark evaluation history and Pass@1 scales. |
+| `/api/v1/evaluation/runs` | `GET` | Benchmark evaluation history and pass-rate metrics. |
 | `/api/v1/policy/rules` | `GET` | Active security guardrails and evaluation decisions. |
 
 ---
@@ -392,7 +405,7 @@ ORION/
 │   ├── benchmarks/             # 10-task SWE Benchmark suite
 │   ├── e2e/                    # Chrome DevTools Protocol (CDP) automated journeys
 │   ├── integration/            # Security threat model and recovery injection suites
-│   └── unit/                   # 1,400+ unit tests across all subsystems
+│   └── unit/                   # 1,480+ unit tests across all subsystems
 ├── LICENSE                     # MIT License
 ├── pyproject.toml              # Build specification and dev dependencies
 └── README.md                   # Repository landing page

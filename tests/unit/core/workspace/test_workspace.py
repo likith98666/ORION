@@ -312,6 +312,7 @@ class TestWorkspaceBoundaryCases:
         assert workspace.is_path_allowed(".") is True
         assert workspace.validate_path(".") == tmp_path.resolve()
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows path semantics")
     def test_windows_slash_normalization(self, tmp_path: Path) -> None:
         workspace = Workspace(repository_root=tmp_path)
         (tmp_path / "src" / "pkg").mkdir(parents=True)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import queue
 import threading
@@ -36,6 +37,7 @@ from orion.api.dto import (
     VerificationDetailDTO,
 )
 from orion.config.app_config import AppConfig
+from orion.config.model_config import ModelConfig
 from orion.core.agents.capabilities import AgentCapability
 from orion.core.agents.models import Agent
 from orion.core.agents.permission_policy import AgentPermissionPolicy
@@ -93,6 +95,7 @@ from orion.core.security.approval_repository_memory import InMemoryApprovalRepos
 from orion.core.security.approval_service import ApprovalService
 from orion.core.security.redaction import RedactionEngine
 from orion.core.swe.cognitive.patch_approval import PatchApprovalPackage
+from orion.core.swe.cognitive.service import SWECognitiveService
 from orion.core.swe.coordinator import STAGE_ORDER, SWEWorkflowCoordinator
 from orion.core.swe.evidence import (
     EvidenceCategory,
@@ -108,6 +111,16 @@ from orion.core.verification.engine import VerificationEngine
 from orion.core.verification.repository_memory import InMemoryVerificationRepository
 from orion.core.verification.service import VerificationService
 from orion.core.workspace.models import Workspace
+from orion.models.errors import sanitize_error_message
+from orion.models.providers.alternate import AlternateModelProvider
+from orion.models.providers.mock import MockModelProvider
+from orion.models.providers.openai_compatible import (
+    OpenAICompatibleProvider,
+    TransportCallable,
+)
+from orion.models.providers.registry import ModelProviderRegistry
+from orion.models.runtime.runtime import ModelRuntime
+from orion.models.selection.selector import ModelSelector
 
 
 def validate_workspace_path(path_str: str) -> Path:
@@ -146,6 +159,11 @@ def validate_workspace_path(path_str: str) -> Path:
     return p
 
 
+_active_mission_id: contextvars.ContextVar[UUID | None] = contextvars.ContextVar(
+    "_active_mission_id", default=None
+)
+
+
 @dataclass
 class MissionRecord:
     """Internal record tracking an active or completed mission."""
@@ -171,6 +189,10 @@ class MissionRecord:
     lock: threading.Lock = field(default_factory=threading.Lock)
     last_error: str | None = None
     cancelled: bool = False
+    approval_event: threading.Event = field(default_factory=threading.Event)
+    approval_timeout_seconds: float = 1800.0
+    worker_thread: threading.Thread | None = None
+    event_seq: int = 0
 
 
 class MissionAPIService:
@@ -181,6 +203,10 @@ class MissionAPIService:
         default_workspace_path: Path | str | None = None,
         config: AppConfig | None = None,
         data_dir: Path | str | None = None,
+        model_config: ModelConfig | None = None,
+        model_runtime: ModelRuntime | None = None,
+        cognitive_service: SWECognitiveService | None = None,
+        model_transport: TransportCallable | None = None,
     ) -> None:
         self._missions: dict[UUID, MissionRecord] = {}
         self._start_time = time.time()
@@ -191,7 +217,15 @@ class MissionAPIService:
         self._data_dir: Path | None = (
             Path(data_dir).resolve() if data_dir is not None else self._config.data_dir
         )
-        self._redaction_engine = RedactionEngine(secrets=self._config.known_secrets)
+        self._model_config = model_config or ModelConfig.from_env()
+        self._model_transport = model_transport
+        self._model_runtime: ModelRuntime | None = model_runtime
+        self._cognitive_service: SWECognitiveService | None = cognitive_service
+
+        known_secrets = set(self._config.known_secrets)
+        if self._model_config.api_key:
+            known_secrets.add(self._model_config.api_key)
+        self._redaction_engine = RedactionEngine(secrets=tuple(known_secrets))
         self._is_shutting_down: bool = False
         self._mission_plans: dict[UUID, tuple[MissionPlan, MissionTaskGraph]] = {}
         self._mission_memories: dict[UUID, MissionMemory] = {}
@@ -204,7 +238,84 @@ class MissionAPIService:
         self._policy_engine = PolicyEngine()
         self._tracer = DistributedTracer()
         self._system_optimizer = SystemOptimizer(self._tracer)
+
+        if self._model_runtime is None and self._model_config.provider_name != "mock":
+            registry = ModelProviderRegistry()
+            p_name = self._model_config.provider_name
+            if p_name in ("openai_compatible", "openai"):
+                provider = OpenAICompatibleProvider(
+                    name=p_name,
+                    model_name=self._model_config.model_name or "gpt-4o",
+                    api_key=self._model_config.api_key,
+                    base_url=self._model_config.base_url or "https://api.openai.com/v1",
+                    timeout_seconds=self._model_config.timeout_seconds,
+                    max_response_bytes=self._model_config.max_response_bytes,
+                    max_retries=self._model_config.max_retries,
+                    transport=self._model_transport,
+                )
+                registry.register(provider)
+            elif p_name == "alternate":
+                registry.register(AlternateModelProvider())
+            else:
+                registry.register(MockModelProvider())
+            selector = ModelSelector(registry=registry)
+            self._model_runtime = ModelRuntime(selector=selector)
+
+        if self._cognitive_service is None and self._model_runtime is not None:
+            root_ws = Workspace(repository_root=self._default_workspace_path or Path(".").resolve())
+            self._cognitive_service = SWECognitiveService(
+                model_runtime=self._model_runtime,
+                model_config=self._model_config,
+                workspace=root_ws,
+                tracer=self._tracer,
+                on_model_call=self._handle_model_call,
+            )
+        elif self._cognitive_service is not None:
+            if getattr(self._cognitive_service, "tracer", None) is None:
+                self._cognitive_service.tracer = self._tracer
+            if getattr(self._cognitive_service, "on_model_call", None) is None:
+                self._cognitive_service.on_model_call = self._handle_model_call
+
         self._load_persisted_missions()
+
+    @property
+    def model_config(self) -> ModelConfig:
+        """Return the active model configuration."""
+        return self._model_config
+
+    @property
+    def model_runtime(self) -> ModelRuntime | None:
+        """Return the initialized model runtime, if any."""
+        return self._model_runtime
+
+    @property
+    def cognitive_service(self) -> SWECognitiveService | None:
+        """Return the root cognitive service, if any."""
+        return self._cognitive_service
+
+    def _handle_model_call(self, call_info: dict[str, Any]) -> None:
+        """Receive model execution telemetry and emit MODEL_CALL timeline event."""
+        mid = _active_mission_id.get()
+        if not mid and "mission_id" in call_info and call_info["mission_id"]:
+            try:
+                mid = UUID(str(call_info["mission_id"]))
+            except Exception:
+                mid = None
+        if mid is not None:
+            self.emit_event(
+                mission_id=mid,
+                event_type="MODEL_CALL",
+                data={
+                    "stage": call_info.get("stage", "model_call"),
+                    "provider": call_info.get("provider", ""),
+                    "model": call_info.get("model", ""),
+                    "input_tokens": call_info.get("input_tokens", 0),
+                    "output_tokens": call_info.get("output_tokens", 0),
+                    "cost_usd": call_info.get("cost_usd", 0.0),
+                    "latency_ms": round(float(call_info.get("latency_ms", 0.0)), 2),
+                    "summary": call_info.get("summary", "Model call completed"),
+                },
+            )
 
     def _save_mission(self, record: MissionRecord) -> None:
         """Persist mission state, timeline, evidence, and report to disk if configured."""
@@ -250,7 +361,16 @@ class MissionAPIService:
             )
 
     def _load_persisted_missions(self) -> None:
-        """Restore missions from data_dir if configured."""
+        """Restore missions from data_dir if configured.
+
+        Limitation:
+            Because pipeline execution workers and in-memory approval synchronization
+            events (threading.Event) are tied to the running process lifecycle, missions
+            that were in-flight or waiting for human approval when the server stopped
+            cannot be automatically resumed across server restarts. Any persisted
+            mission restored with an active waiting state (such as 'AWAITING_APPROVAL')
+            is explicitly transitioned to 'INTERRUPTED' with status 'interrupted'.
+        """
         if not self._data_dir:
             return
         missions_dir = self._data_dir / "missions"
@@ -281,11 +401,17 @@ class MissionAPIService:
                 verif_eng = VerificationEngine(verification_service=verif_svc)
                 rec_coord = RecoveryCoordinator(recovery_engine=RecoveryEngine())
 
+                mission_cog = (
+                    self._cognitive_service.for_workspace(ws)
+                    if self._cognitive_service is not None
+                    else None
+                )
                 coord = SWEWorkflowCoordinator(
                     workspace=ws,
                     tool_executor=tool_exec,
                     verification_engine=verif_eng,
                     recovery_coordinator=rec_coord,
+                    cognitive_service=mission_cog,
                     mission_id=m_id,
                     task_id=t_id,
                 )
@@ -296,7 +422,20 @@ class MissionAPIService:
                         pass
                 timeline = [
                     TimelineEventDTO(
-                        event_id=tl.get("event_id", str(uuid4())),
+                        id=str(tl.get("id") or tl.get("event_id") or str(idx + 1)),
+                        event_id=str(tl.get("event_id") or tl.get("id") or str(idx + 1)),
+                        type=str(
+                            tl.get("type")
+                            or tl.get("event")
+                            or tl.get("title", "").upper().replace(" ", "_")
+                        ),
+                        event=str(
+                            tl.get("event")
+                            or tl.get("type")
+                            or tl.get("title", "").upper().replace(" ", "_")
+                        ),
+                        mission_id=str(tl.get("mission_id", str(m_id))),
+                        task_id=str(tl.get("task_id", str(t_id))),
                         stage=tl.get("stage", "INSPECT_REPOSITORY"),
                         title=tl.get("title", ""),
                         detail=tl.get("detail", ""),
@@ -304,7 +443,7 @@ class MissionAPIService:
                         timestamp=tl.get("timestamp", datetime.now(UTC).isoformat()),
                         metadata=tl.get("metadata", {}),
                     )
-                    for tl in data.get("timeline", [])
+                    for idx, tl in enumerate(data.get("timeline", []))
                 ]
                 report = None
                 rep_dict = data.get("report")
@@ -337,6 +476,20 @@ class MissionAPIService:
                         }
                     ),
                 )
+                raw_status = data.get("status", "completed")
+                raw_lifecycle = data.get("lifecycle_state", "COMPLETED")
+                raw_error = data.get("last_error")
+
+                # If server restarts while waiting for approval, mark mission as interrupted
+                if raw_lifecycle == "AWAITING_APPROVAL" or raw_status == "awaiting_approval":
+                    raw_status = "interrupted"
+                    raw_lifecycle = "INTERRUPTED"
+                    raw_error = (
+                        "Mission interrupted by server restart while awaiting approval. "
+                        "Process-level approval worker threads cannot be resumed "
+                        "across server restarts."
+                    )
+
                 record = MissionRecord(
                     mission_id=m_id,
                     task_id=t_id,
@@ -351,15 +504,21 @@ class MissionAPIService:
                         data.get("created_at", datetime.now(UTC).isoformat())
                     ),
                     execution_mode=data.get("execution_mode", "controlled"),
-                    status=data.get("status", "completed"),
-                    lifecycle_state=data.get("lifecycle_state", "COMPLETED"),
+                    status=raw_status,
+                    lifecycle_state=raw_lifecycle,
                     summary=data.get("summary", ""),
                     report=report,
                     timeline=timeline,
                     cancelled=data.get("cancelled", False),
-                    last_error=data.get("last_error"),
+                    last_error=raw_error,
+                    approval_timeout_seconds=self._config.approval_timeout_seconds,
+                    event_seq=max(
+                        [int(e.id) for e in timeline if e.id.isdigit()] or [len(timeline)]
+                    ),
                 )
                 self._missions[m_id] = record
+                if raw_lifecycle == "INTERRUPTED":
+                    self._save_mission(record)
             except Exception as exc:
                 import logging
 
@@ -437,8 +596,14 @@ class MissionAPIService:
             self._redaction_engine.redact(data) if self._config.redaction_enabled else data
         )
 
+        with record.lock:
+            record.event_seq += 1
+            ev_id = str(record.event_seq)
+
         now_iso = datetime.now(UTC).isoformat()
         event_payload = {
+            "id": ev_id,
+            "type": event_type,
             "event": event_type,
             "mission_id": str(mission_id),
             "task_id": str(record.task_id),
@@ -463,7 +628,12 @@ class MissionAPIService:
 
         record.timeline.append(
             TimelineEventDTO(
-                event_id=str(uuid4()),
+                id=ev_id,
+                event_id=ev_id,
+                type=event_type,
+                event=event_type,
+                mission_id=str(mission_id),
+                task_id=str(record.task_id),
                 stage=current_st,
                 title=event_type.replace("_", " ").title(),
                 detail=scrubbed_detail,
@@ -570,6 +740,7 @@ class MissionAPIService:
                     except (queue.Full, OSError):
                         pass
                 record.subscribers.clear()
+                record.approval_event.set()
             self._save_mission(record)
 
     # -------------------------------------------------------------
@@ -630,11 +801,17 @@ class MissionAPIService:
             execution_id=execution_id,
         )
 
+        mission_cognitive = (
+            self._cognitive_service.for_workspace(workspace)
+            if self._cognitive_service is not None
+            else None
+        )
         coordinator = SWEWorkflowCoordinator(
             workspace=workspace,
             tool_executor=tool_executor,
             verification_engine=verification_engine,
             recovery_coordinator=recovery_coordinator,
+            cognitive_service=mission_cognitive,
             mission_id=mission_id,
             task_id=task_id,
             telemetry_context=telemetry,
@@ -667,6 +844,13 @@ class MissionAPIService:
             ),
         )
 
+        timeout_param = request.parameters.get("approval_timeout_seconds")
+        approval_timeout = (
+            float(timeout_param)
+            if timeout_param is not None
+            else self._config.approval_timeout_seconds
+        )
+
         record = MissionRecord(
             mission_id=mission_id,
             task_id=task_id,
@@ -682,6 +866,7 @@ class MissionAPIService:
             status="initialized",
             lifecycle_state="RECEIVED",
             summary=f"Task received for workspace '{repo_path.name}'.",
+            approval_timeout_seconds=approval_timeout,
         )
 
         self._missions[mission_id] = record
@@ -1311,6 +1496,7 @@ class MissionAPIService:
             record.cancelled = True
             record.lifecycle_state = "CANCELLED"
             record.status = "cancelled"
+            record.approval_event.set()
 
         now_iso = datetime.now(UTC).isoformat()
         self.emit_event(
@@ -1376,6 +1562,7 @@ class MissionAPIService:
                 },
                 level="success",
             )
+            record.approval_event.set()
             return TaskApprovalResponse(
                 task_id=str(record.task_id),
                 request_id=str(req_id),
@@ -1418,6 +1605,7 @@ class MissionAPIService:
                 },
                 level="warning",
             )
+            record.approval_event.set()
             return TaskApprovalResponse(
                 task_id=str(record.task_id),
                 request_id=str(req_id),
@@ -1436,11 +1624,20 @@ class MissionAPIService:
         mission_id: UUID,
         auto_approve: bool = False,
         background: bool = True,
+        approval_timeout_seconds: float | None = None,
     ) -> None:
         """Execute the real 7-stage SWE pipeline with real-time observability."""
         record = self._get_record(mission_id)
         if not record:
             raise KeyError(f"Mission '{mission_id}' not found.")
+
+        if approval_timeout_seconds is not None:
+            record.approval_timeout_seconds = float(approval_timeout_seconds)
+
+        if record.worker_thread and record.worker_thread.is_alive():
+            if not background:
+                record.worker_thread.join()
+            return
 
         if background:
             thread = threading.Thread(
@@ -1449,6 +1646,7 @@ class MissionAPIService:
                 daemon=True,
                 name=f"pipeline-{mission_id}",
             )
+            record.worker_thread = thread
             thread.start()
         else:
             self._execute_pipeline(mission_id, auto_approve)
@@ -1462,6 +1660,13 @@ class MissionAPIService:
         coord = record.coordinator
         agent = record.agent
 
+        if coord.cognitive_service is not None:
+            if getattr(coord.cognitive_service, "tracer", None) is None:
+                coord.cognitive_service.tracer = self._tracer
+            if getattr(coord.cognitive_service, "on_model_call", None) is None:
+                coord.cognitive_service.on_model_call = self._handle_model_call
+
+        token = _active_mission_id.set(mission_id)
         try:
             if record.cancelled:
                 return
@@ -1537,6 +1742,42 @@ class MissionAPIService:
                 ):
                     coord.complete_stage(SWETaskStage.FORMULATE_FIX)
                 else:
+                    # Check provider and cognitive service availability
+                    if (
+                        self._model_config.provider_name == "mock"
+                        or coord.cognitive_service is None
+                    ):
+                        fail_msg = (
+                            "Model unavailable: provider is 'mock' or cognitive service unwired. "
+                            "A real model is required to formulate fixes and synthesize patches."
+                        )
+                        with record.lock:
+                            record.lifecycle_state = "FAILED"
+                            record.status = "failed"
+                            record.last_error = fail_msg
+                        self.emit_event(
+                            mission_id,
+                            "MODEL_UNAVAILABLE",
+                            {
+                                "provider": self._model_config.provider_name,
+                                "reason": "mock_provider_or_unwired",
+                                "detail": fail_msg,
+                                "summary": "Model unavailable: real model required.",
+                            },
+                            level="error",
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "TASK_TERMINATED",
+                            {
+                                "reason": fail_msg,
+                                "summary": "Task execution terminated: model unavailable.",
+                            },
+                            level="error",
+                        )
+                        self._save_mission(record)
+                        return
+
                     record.lifecycle_state = "FORMULATING_FIX"
                     self.emit_event(
                         mission_id,
@@ -1548,10 +1789,79 @@ class MissionAPIService:
                         },
                     )
                     coord.advance_stage(SWETaskStage.FORMULATE_FIX)
-                    fix_prop = coord.formulate_fix(agent=agent, fallback_on_error=True)
-                    patch_prop = coord.synthesize_patch(
-                        agent=agent, fix_proposal=fix_prop, fallback_on_error=True
+                    try:
+                        fix_prop = coord.formulate_fix(agent=agent, fallback_on_error=False)
+                        patch_prop = coord.synthesize_patch(
+                            agent=agent, fix_proposal=fix_prop, fallback_on_error=False
+                        )
+                    except Exception as exc:
+                        raw_err = str(exc)
+                        k = self._model_config.api_key
+                        secrets = (k,) if k else ()
+                        clean_err = sanitize_error_message(raw_err, secrets=secrets)
+                        fail_msg = f"Model execution failed or endpoint unreachable: {clean_err}"
+                        with record.lock:
+                            record.lifecycle_state = "FAILED"
+                            record.status = "failed"
+                            record.last_error = fail_msg
+                        self.emit_event(
+                            mission_id,
+                            "MODEL_UNAVAILABLE",
+                            {
+                                "provider": self._model_config.provider_name,
+                                "error": clean_err,
+                                "summary": f"Model unavailable: {clean_err}",
+                            },
+                            level="error",
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "TASK_TERMINATED",
+                            {
+                                "reason": fail_msg,
+                                "summary": "Task execution terminated: model call failed.",
+                            },
+                            level="error",
+                        )
+                        self._save_mission(record)
+                        return
+
+                    # An empty patch must never be applied or reported as progress
+                    is_patch_empty = not patch_prop.operations and not (
+                        patch_prop.unified_diff and patch_prop.unified_diff.strip()
                     )
+                    if is_patch_empty:
+                        fail_msg = (
+                            "Synthesized patch is empty; no changes proposed by the model. "
+                            "Empty patches cannot be applied or reported as progress."
+                        )
+                        with record.lock:
+                            record.lifecycle_state = "FAILED"
+                            record.status = "failed"
+                            record.last_error = fail_msg
+                        self.emit_event(
+                            mission_id,
+                            "MODEL_UNAVAILABLE",
+                            {
+                                "provider": self._model_config.provider_name,
+                                "reason": "empty_patch",
+                                "detail": fail_msg,
+                                "summary": "Model produced empty patch; failing mission cleanly.",
+                            },
+                            level="error",
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "TASK_TERMINATED",
+                            {
+                                "reason": fail_msg,
+                                "summary": "Task execution terminated: empty patch rejected.",
+                            },
+                            level="error",
+                        )
+                        self._save_mission(record)
+                        return
+
                     self.emit_event(
                         mission_id,
                         "PATCH_PROPOSED",
@@ -1569,8 +1879,12 @@ class MissionAPIService:
                     record.pending_approval = pkg
 
                     if not auto_approve:
-                        # Pause here and await human approval
+                        # Clear event before transitioning state to prevent race conditions
+                        # with external signals
+                        record.approval_event.clear()
+                        # Block here and await human approval
                         record.lifecycle_state = "AWAITING_APPROVAL"
+                        record.status = "awaiting_approval"
                         self.emit_event(
                             mission_id,
                             "APPROVAL_REQUIRED",
@@ -1588,18 +1902,67 @@ class MissionAPIService:
                             },
                             level="warning",
                         )
-                        return
+                        self._save_mission(record)
 
-                    # Auto-approval
-                    self.approve_task(
-                        mission_id,
-                        TaskApprovalRequest(
-                            decision="approve",
-                            approver="AutonomousPolicy",
-                            reason="Pre-approved execution mode",
-                        ),
-                    )
-                    coord.complete_stage(SWETaskStage.FORMULATE_FIX)
+                        timeout = record.approval_timeout_seconds
+                        signaled = record.approval_event.wait(timeout=timeout)
+
+                        if not signaled:
+                            # Timed out waiting for approval
+                            with record.lock:
+                                record.lifecycle_state = "TIMED_OUT"
+                                record.status = "timed_out"
+                                record.last_error = (
+                                    f"Approval request timed out after {timeout} seconds."
+                                )
+                            self.emit_event(
+                                mission_id,
+                                "APPROVAL_TIMED_OUT",
+                                {
+                                    "request_id": str(pkg.request_id),
+                                    "timeout_seconds": timeout,
+                                    "summary": (
+                                        f"Mission approval timed out after {timeout} seconds."
+                                    ),
+                                },
+                                level="error",
+                            )
+                            self.emit_event(
+                                mission_id,
+                                "TASK_TERMINATED",
+                                {
+                                    "reason": f"Approval timed out after {timeout}s",
+                                    "summary": "Task execution terminated due to approval timeout.",
+                                },
+                                level="error",
+                            )
+                            self._save_mission(record)
+                            return
+
+                        # The event was signaled! Check terminal conditions or approval outcome:
+                        if record.cancelled or record.lifecycle_state == "CANCELLED":
+                            return
+                        if self._is_shutting_down or record.lifecycle_state == "SHUTDOWN":
+                            return
+                        if not (
+                            record.pending_approval
+                            and record.pending_approval.status == ApprovalStatus.APPROVED
+                        ):
+                            return
+
+                        # If approved, complete FORMULATE_FIX stage and continue to Stage 4+
+                        coord.complete_stage(SWETaskStage.FORMULATE_FIX)
+                    else:
+                        # Auto-approval
+                        self.approve_task(
+                            mission_id,
+                            TaskApprovalRequest(
+                                decision="approve",
+                                approver="AutonomousPolicy",
+                                reason="Pre-approved execution mode",
+                            ),
+                        )
+                        coord.complete_stage(SWETaskStage.FORMULATE_FIX)
 
             # Stage 4: IMPLEMENT_CHANGE
             if (
@@ -1609,6 +1972,25 @@ class MissionAPIService:
             ):
                 if record.cancelled:
                     return
+
+                prop = record.pending_approval.patch_proposal
+                if prop is None or (
+                    not prop.operations and not (prop.unified_diff and prop.unified_diff.strip())
+                ):
+                    fail_msg = "Cannot apply empty patch."
+                    with record.lock:
+                        record.lifecycle_state = "FAILED"
+                        record.status = "failed"
+                        record.last_error = fail_msg
+                    self.emit_event(
+                        mission_id,
+                        "TASK_TERMINATED",
+                        {"reason": fail_msg, "summary": "Patch application failed: empty patch."},
+                        level="error",
+                    )
+                    self._save_mission(record)
+                    return
+
                 record.lifecycle_state = "APPLYING"
                 self.emit_event(
                     mission_id,
@@ -1701,7 +2083,42 @@ class MissionAPIService:
                         "RECOVERY_STARTED",
                         {"summary": "Executing bounded recovery strategy"},
                     )
-                    rec_report = coord.initiate_bounded_recovery(agent=agent)
+                    emitted_attempts: set[int] = set()
+
+                    def _handle_recovery_attempt(att: Any, attempt_num: int) -> None:
+                        emitted_attempts.add(attempt_num)
+                        strat_val = (
+                            att.strategy.value
+                            if hasattr(att.strategy, "value")
+                            else str(att.strategy)
+                        )
+                        state_val = (
+                            att.state.value if hasattr(att.state, "value") else str(att.state)
+                        )
+                        self.emit_event(
+                            mission_id,
+                            "RECOVERY_ATTEMPT",
+                            {
+                                "attempt_number": attempt_num,
+                                "strategy": strat_val,
+                                "state": state_val,
+                                "outcome": getattr(att, "outcome", str(state_val)),
+                                "summary": (
+                                    f"Recovery attempt {attempt_num} ({strat_val}): "
+                                    f"{getattr(att, 'outcome', str(state_val))}"
+                                ),
+                            },
+                            level="info" if state_val == "succeeded" else "warning",
+                        )
+
+                    rec_report = coord.initiate_bounded_recovery(
+                        agent=agent,
+                        on_attempt=_handle_recovery_attempt,
+                    )
+                    for idx, att in enumerate(rec_report.attempts, start=1):
+                        if idx not in emitted_attempts:
+                            _handle_recovery_attempt(att, idx)
+
                     rollback_done = any(
                         att.rollback_record is not None and att.rollback_record.success
                         for att in rec_report.attempts
@@ -1818,6 +2235,8 @@ class MissionAPIService:
                 {"error": str(exc), "summary": f"Pipeline halted: {exc}"},
                 level="error",
             )
+        finally:
+            _active_mission_id.reset(token)
 
     # -------------------------------------------------------------
     # Stage-by-Stage Manual API Controls (Backward Compatible)
